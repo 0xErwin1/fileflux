@@ -1,49 +1,49 @@
 {
-  "title": "Disk usage, toolbar density and the details panel",
-  "brief": "Rebuild on the Bolt-faithful design system: fix the shipped disk usage view (numbers stacked on the bars, chart empty until measuring ended, Analyze hidden in the folder menu), the crowded toolbar, and the details panel whose group was a row of chips. Artboards embed the app's real Archivo and JetBrains Mono faces.",
-  "feature": "odd/tasks/roadmap.md",
+  "title": "Refined shell: the app's six disk-usage and explorer states",
+  "brief": "Each artboard is a state of the running app at its 1398x875 viewport, drawn from design/system.md: the desk, 290px sidebar, 50px toolbar, 44px subbar, 300px details panel and 38px status bar are measured from the app; the disk usage bodies (Rings, Treemap, findings panel, Cleanup tab, review dialog) use the app's own layouts. Nothing in an artboard is invented: every element carries data-component naming an entry in design/system.md, and the treemap is a specified composition of the panel surface, the 1px line, the control cuts and the 8px kind swatch.",
+  "feature": "odd/tasks/usage-treemap.md",
   "artboards": [
     {
       "file": "01-split-chart-list.html",
-      "title": "Split chart and ranked list",
-      "tradeoff": "The chart is always visible and shares the row selection; it costs 380px of list width on narrow windows",
-      "width": 1440,
-      "height": 900
+      "title": "Disk usage: Rings and the ranked list",
+      "tradeoff": "The sunburst shows the whole tree at once and the list gives exact numbers; three rings and a fixed 360px column are all that fit before the shares stop being readable",
+      "width": 1398,
+      "height": 875
     },
     {
       "file": "02-table-first.html",
-      "title": "Table first, chart as a drawer",
-      "tradeoff": "Maximum room for names and sizes with a 0.01% share column; the chart is one click away instead of always on screen",
-      "width": 1440,
-      "height": 900
+      "title": "Explorer: the details list",
+      "tradeoff": "A 40px header and 28px rows keep names, sizes and dates comparable; the 300px details panel costs width the moment a row is selected",
+      "width": 1398,
+      "height": 875
     },
     {
       "file": "03-chrome-density.html",
-      "title": "Chrome density",
-      "tradeoff": "Six toolbar groups and device-level actions; refresh and favorite move one click deeper into the overflow",
-      "width": 1440,
-      "height": 1000
+      "title": "Explorer: compact density",
+      "tradeoff": "40px rows in 194px columns pack three times the entries of the grid; it needs a name and nothing else, so sizes and dates live in the details panel",
+      "width": 1398,
+      "height": 875
     },
     {
       "file": "04-details-panel.html",
-      "title": "Details panel",
-      "tradeoff": "Access as a three-column grid and the group as a menu; the panel needs 520px to keep the columns readable",
-      "width": 1440,
-      "height": 1000
+      "title": "Explorer: the details panel",
+      "tradeoff": "Facts and permissions of the selected entry sit beside the list; the 300px column and the 74px permission cells are the panel's minimum, so it hides before the list drops below its own minimum",
+      "width": 1398,
+      "height": 875
     },
     {
       "file": "05-treemap-panel.html",
-      "title": "Treemap with findings panel",
-      "tradeoff": "The map answers what is big at a glance and the panel answers what can go safely; colour carries kind only, so an exact size needs the panel or the Rings mode",
-      "width": 1440,
-      "height": 900
+      "title": "Disk usage: treemap and findings",
+      "tradeoff": "Nested panels answer what is big at a glance and the findings panel answers what can go safely; kind is a swatch, so a tile never reads as a colour code, and sizes left the map for the panel",
+      "width": 1398,
+      "height": 875
     },
     {
       "file": "06-cleanup-tab.html",
-      "title": "Cleanup tab and review",
-      "tradeoff": "Grouped by kind behind one group checkbox, many folders go in two clicks; the per-group safety note is the only guard against removing something still needed",
-      "width": 1440,
-      "height": 900
+      "title": "Disk usage: Cleanup and the review dialog",
+      "tradeoff": "One group checkbox marks a whole kind two clicks from the review; the review lists exactly what it will remove and the projection is the only estimate on screen",
+      "width": 1398,
+      "height": 875
     }
   ]
 }

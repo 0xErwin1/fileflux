@@ -1,189 +1,604 @@
 # Fileflux design system
 
-Derived from the component library the app actually renders with: **Bolt**, vendored from the DBFlux checkout at `/home/iperez/dev/personal/Rust/dbflux-worktree/main/crates/bolt`. Every value below that is marked with a path comes from that source, not from an estimate. Values marked **derived** are compositions of sourced tokens for a Fileflux-specific layout, and say so.
+This file is the library the app and every artboard draw from. It has three parts, in
+this order:
 
-Read `design/system.html` for the same rules rendered.
+1. **Tokens** — the only colours, sizes, faces and cuts that exist.
+2. **Components** — one entry per Bolt component the app renders, with the Bolt type,
+   its metrics and the state rules, each cited to the pinned revision.
+3. **App patterns** — the compositions the app builds out of those components (shell,
+   sidebar, toolbar, subbar, table, details panel, status bar, disk usage views), each
+   cited to the Fileflux source that draws it.
+
+If a screen needs something that is not in parts 1–3, it is not drawn: it is added here
+first, as a composition of documented tokens and components, or it stays an open
+decision in `odd/tasks/usage-treemap.md`.
+
+Every element of an artboard carries `data-component="<name>"`, naming an entry of this
+file, so the six artboards can be checked against the library mechanically.
 
 ## Sources
 
-- `crates/bolt/src/tokens.rs` — sizes, spacing, heights, chamfers, menu and field metrics, shell geometry.
-- `crates/bolt/src/colors/mod.rs` — neutral and semantic palette.
-- `crates/bolt/src/brand.rs` — selection wash and tint.
-- `crates/bolt/src/typography.rs`, `crates/bolt/src/fonts.rs` — families, weights, size scale.
-- `crates/bolt/assets/fonts/` — the Archivo and JetBrains Mono faces the app embeds (OFL).
-- `src/explorer/view.rs`, `src/explorer/sidebar.rs`, `src/explorer/usage_view.rs`, `src/explorer/rubber.rs` — Fileflux's own layout numbers.
+Bolt is vendored from the DBFlux checkout at
+`/home/iperez/dev/personal/Rust/dbflux-worktree/main/crates/bolt`, pinned at revision
+**7a23516**. Citations below are paths inside `crates/bolt` at that revision.
 
-## Colour
+- `crates/bolt/src/theme.rs` — the palette roles and their mapping onto the `gpui_component`
+  theme. This is where the neutral and semantic values live (not `colors/mod.rs`).
+- `crates/bolt/src/tokens.rs` — every size, spacing, chamfer, height and shell metric.
+- `crates/bolt/src/brand.rs` — the washes derived from the installed accent.
+- `crates/bolt/src/typography.rs` — the embedded faces (Archivo, Archivo Expanded, JetBrains
+  Mono; OFL, `assets/fonts/`).
+- `crates/bolt/src/primitives/text.rs` — the eight text roles.
+- `crates/bolt/src/controls/`, `crates/bolt/src/primitives/`, `crates/bolt/src/components/`, `crates/bolt/src/composites/`,
+  `crates/bolt/src/modals/` — the components.
+- Fileflux side: `src/theme.rs` installs the brand; `src/explorer/` draws the app
+  patterns.
 
-Neutral ladder, darkest to lightest. Source: `colors/mod.rs`.
+The previews in `design/` embed the same faces as subset latin woff2, so what an
+artboard shows is the metric the app draws.
+
+## Tokens
+
+### Colour
+
+The neutral ladder, darkest to lightest. Source: `crates/bolt/src/theme.rs:440-470` (dark palette),
+mapped onto the theme at `crates/bolt/src/theme.rs:555-620`. Fileflux installs a cobalt accent at
+`src/theme.rs:14-29`.
 
 | Token | Value | Usage |
 |---|---|---|
-| `--desk` | `#050507` | Ground behind the islands |
-| `--background` | `#09090B` | Fields, segmented tracks, inspector preview ground |
-| `--panel` | `#100F13` | Island surface |
-| `--raised` | `#1A181E` | Hovered control fill, selected segment |
-| `--line` | `#232128` | Hairline borders |
-| `--line-2` | `#37333D` | Emphasis border, active edge |
-| `--divider` | `#18161B` | Row separators |
-
-Text and semantic colour.
-
-| Token | Value | Usage |
-|---|---|---|
-| `--strong` | `#F7F4F7` | Primary text, selected rows, headings |
+| `--desk` | `#050507` | Ground behind the islands and under the window |
+| `--background` | `#09090B` | Fields, segmented tracks, preview ground |
+| `--panel` | `#100F13` | Island and modal surface |
+| `--raised` | `#1A181E` | Secondary button fill, selected segment thumb |
+| `--line` | `#232128` | Hairline borders, dividers between regions |
+| `--line-2` | `#37333D` | Checkbox ring, modal border, emphasis edge |
+| `--row-divider` | `#18161B` | Row separators inside a list or table |
+| `--strong` | `#F7F4F7` | Primary text, selected row text, headings |
 | `--foreground` | `#C6C3CC` | Body text |
 | `--muted` | `#8E8996` | Secondary text, icons at rest |
-| `--info` | `#6EA8FF` | Folder glyphs and non-error accents |
-| `--success` | `#7BE0A0` | Available volume |
-| `--warning` | `#FFC23D` | Estimates, cautions |
-| `--danger` | `#FF6B5E` | Destructive actions and errors |
-| `--hover` | `rgba(255,255,255,.04)` | Row and control hover |
-| `--edge` | `rgba(255,255,255,.05)` | Island outline |
+| `--info` | `#6EA8FF` | Folder glyphs, accent data |
+| `--success` | `#7BE0A0` | Available volume, measured share |
+| `--warning` | `#FFC23D` | Estimates, cautions, a full disk |
+| `--danger` | `#FF6B5E` | Destructive action text and its soft fill |
+| `--hover` | `rgba(255,255,255,.04)` | Control hover (`crates/bolt/src/theme.rs:464`) |
+| `--island-edge` | `rgba(255,255,255,.05)` | Island outline (`ChromeColors::island_edge`, `crates/bolt/src/tokens.rs:635-650`) |
 
-Selection. Source: `brand.rs`.
+Accent roles. Fileflux's brand: `src/theme.rs:17-21`.
 
 | Token | Value | Usage |
 |---|---|---|
-| `--tint` | `#9DB1FF` | Focus ring, 2px selection edge, active glyph |
-| `--selection` | `rgba(157,177,255,.12)` | Selected row and tile wash |
-| `--accent` | `#2B45B8` | Filled primary control only |
+| `--accent` | `#2B45B8` | Filled primary button, checked checkbox |
+| `--accent-hover` | `#3451C8` | Primary button hover |
+| `--accent-pressed` | `#1F3389` | Primary button pressed |
+| `--tint` | `#9DB1FF` | Focus ring, tint text on dark, selected glyph |
+| `--on-accent` | `#FFFFFF` | Text and icons on the accent fill |
 
-Rules: a selected row is the wash **plus** a 2px `--tint` inset on its leading edge, never a filled row. `--accent` is only for a filled primary button; navigation and folder glyphs use `--info`.
+Washes derived from the accent (`crates/bolt/src/brand.rs:64-96`):
 
-## Typography
+| Token | Value | Usage |
+|---|---|---|
+| `--selected-row` | `rgba(157,177,255,.07)` | Selected table/list row (`theme.list_active`) |
+| `--selected-item` | `rgba(157,177,255,.12)` | Selected sidebar row, filter chip wash |
+| `--focus-wash` | `rgba(157,177,255,.25)` | Selected text |
+| `--overlay` | `rgba(5,5,7,.62)` | Modal scrim (`crates/bolt/src/theme.rs:470`) |
 
-Faces embedded by the app (`assets/fonts/`, OFL): **Archivo** 400/500/600/700 for UI, **Archivo Expanded** 800 for uppercase section labels, **JetBrains Mono** 400/500 for paths, sizes, permissions and any column that must align.
+Rules: a selected row is the wash **plus** a 2 px `--tint` bar on its leading edge
+(`composites/list_row.rs:22-40`), never a filled row. Folder glyphs are `--info`;
+`--tint` is focus and selection only; `--accent` is a fill, never text.
 
-The previews in `design/` embed the same faces as subset latin woff2, so what you see is the metric the app draws.
+### Typography
 
-| Role | Face | Size / line | Weight | Source |
+Faces (`crates/bolt/src/typography.rs:23-32`): **Archivo** for interface text, **Archivo Expanded**
+for display labels, **JetBrains Mono** for data. Weights embedded: Archivo 400/500/600/
+700/800, Archivo Expanded 700/800/900, JetBrains Mono 400/500/600/700.
+
+Size scale (`crates/bolt/src/tokens.rs:58-74`): label 11, xs 12, sm 13, base 13, lg 15, xl 18, title 20.
+
+The eight roles (`crates/bolt/src/primitives/text.rs:20-46`); a caller may override size, weight
+or colour for one call site:
+
+| Role | Face | Size / weight | Colour | Use |
 |---|---|---|---|---|
-| Body, list rows | Archivo | 13 / 18 | 500 | `src/explorer/*` row text |
-| Field value, button label | Archivo | 12.5 / 16 | 600 | `tokens.rs:329`, `controls/button.rs:525` |
-| Section label | Archivo Expanded | 10.5 / 14, `.14em`, uppercase | 800 | `tokens.rs:359-361` |
-| Data column (size, date, permissions, path) | JetBrains Mono | 12 / 16 | 400 | details list meta |
-| Table header | Archivo | 12 | 600 | `04-refined-shell.html`, table th |
-| H1 in the content subbar | Archivo | 16 | 700 | subbar |
+| Title | Archivo | 20 / 700 | strong | Window-level title |
+| Heading | Archivo | 18 / 700 | strong | Section and dialog heading |
+| Body | Archivo | 13 / 500 | foreground | Body copy and rows |
+| BodySm | Archivo | 12 / 500 | foreground | Dense secondary text |
+| Label | Archivo Expanded | 11 / 800, uppercase, `.14em` | muted | Design-system section label (`crates/bolt/src/primitives/text.rs:9`) |
+| Caption | Archivo | 12 / 500 | muted | Metadata and hints |
+| Code | JetBrains Mono | 13 / 500 | foreground | Paths, sizes, identifiers |
+| KeyHint | JetBrains Mono | 12 / 500 | muted | Shortcut hints |
 
-No letter-spacing outside the uppercase label. No italics in UI text.
+The app also sets sizes directly (for example the 16 px subbar title, below); every
+direct size is a step of the scale above a documented metric, never a new value.
 
-## Geometry
+### Geometry
 
-Sourced heights (`tokens.rs:32-40`): row 28, compact row 24, header 40, toolbar 32, tab 36, input 30, button 30.
+Radii are square (`crates/bolt/src/tokens.rs:78-106`). Only chamfers exist, measured along both axes
+from the cut corner (`crates/bolt/src/tokens.rs:92-113`):
 
-| Token | Value | Usage | Source |
-|---|---|---|---|
-| `--cut-island` | `14px` | Island top-left and bottom-right chamfer | `tokens.rs` island metrics |
-| `--cut-control` | `6px` | Field, button and chip chamfer | `controls/button.rs:47-56` |
-| `--cut-large` | `10px` | 44px call-to-action | `controls/button.rs` |
-| `--focus` | `1.5px` | Keyboard focus ring, traced inside the chamfer | `tokens.rs:382` |
-| `--edge` | `2px` | Selection edge | `tokens.rs` MEDIUM |
-| spacing | 2, 4, 6, 8, 10, 12, 16, 24 | Gaps and padding | `tokens.rs:24-28` |
+| Token | Value | Applies to |
+|---|---|---|
+| `KEYCAP` | 4 px | Badges, keycaps, checkboxes, small inline chips |
+| `CONTROL` | 6 px | Buttons, fields, selects, icon buttons, segmented tracks |
+| `INPUT` | 8 px | Text fields, document tabs, a menu row's inner edge |
+| `LARGE_CONTROL` | 10 px | 44 px call-to-action buttons |
+| `OVERLAY` | 12 px | Menus, popovers, toasts, overlays |
+| `CARD` / island | 14 px | Islands (sidebar, document) |
+| `MODAL` | 18 px | Modals |
 
-Fileflux shell (the app, not the library): sidebar 290 px (`tokens.rs:1769`), status bar 38 px (`tokens.rs:1787`), island gutter 8 px, sidebar clamps 200–600 px (`src/explorer/sidebar.rs:974`), grid tile 112 px (`src/explorer/rubber.rs:689`), usage row 28 px (`src/explorer/usage_view.rs:34`).
+Only the **top-left** and **bottom-right** corners are cut, unless a component says
+otherwise.
 
-Corners are square. Only the listed chamfers are rounded, and only on the top-left and bottom-right corners.
+| Token | Value | Source |
+|---|---|---|
+| Row | 28 px (compact 24) | `crates/bolt/src/tokens.rs:34-35` |
+| Header row | 40 px | `crates/bolt/src/tokens.rs:36` |
+| Toolbar | 32 px (library); the explorer's own row is 50 px | `crates/bolt/src/tokens.rs:37`, `src/explorer/toolbar.rs:275` |
+| Field / button | 30 px | `crates/bolt/src/tokens.rs:39-40`, `305-309` |
+| Checkbox | 16 px | `crates/bolt/src/tokens.rs:434` |
+| Segment | 26 px | `crates/bolt/src/tokens.rs:423` |
+| Status bar | 38 px | `crates/bolt/src/tokens.rs:1795` |
+| Status chip | 26 px | `crates/bolt/src/tokens.rs:1799` |
+| Menu row | 30 px, max 220 | `crates/bolt/src/tokens.rs:452-454` |
+| Toast | 440 px wide, 14/12 padding, limit 4 | `crates/bolt/src/tokens.rs:897-900`, `crates/bolt/src/toast.rs:267` |
+| Spacing | 4, 6, 8, 12, 16, 24 | `crates/bolt/src/tokens.rs:23-29` |
+| Focus ring | 1.5 px inside the shape | `ChamferRing::focus_for`, `crates/bolt/src/primitives/chamfer.rs` |
 
 ## Components
 
-Every component below is what the app draws. Sizes are the ones in the library; states are all the states the library renders.
+Each entry names the Bolt type, its source, its metrics, and its states. The app's
+equivalent usage is in the patterns below.
 
-### Button — `controls/button.rs`
+### Button — `controls::Button` (`crates/bolt/src/controls/button.rs`)
 
-| Size | Height | Cut | Padding x | Font | Use |
-|---|---|---|---|---|---|
-| Small | 24 | 6 | 10 | 12 | Inside table rows, chips, card rows (`button.rs:45-47`) |
-| Medium | 30 | 6 | 12 | 12.5 | Toolbars, footers, dialogs, forms (`button.rs:55-56`, `tokens.rs:318`) |
-| Large | 44 | 10 | 16 | 13 | A single call to action (`button.rs:51-52`, `tokens.rs:309`) |
+Variants: primary, secondary (default), ghost, danger (`button.rs:24-40`). Sizes
+(`button.rs:44-100`, metrics `crates/bolt/src/tokens.rs:302-353`):
 
-States: rest (transparent fill, `--line` border where the control needs an edge), hover (`--raised` fill, `--line` border), focus-visible (`--tint` 1.5 px ring), pressed (`--raised` + `--line-2`), disabled (40 % opacity, no hover), danger (label and border `--danger`), primary (fill `--accent`, text `--on-accent`). Label weight 600.
+| Size | Height | Cut | Padding x | Gap | Font | Icon |
+|---|---|---|---|---|---|---|
+| inline | 24 | 6 | 10 | 6 | 12 | 12 (icon-only 13) |
+| regular | 30 | 6 | 12 | 8 | 12.5 | 15 (icon-only 16) |
+| large | 44 | 10 | 16 | 8 | 13 | 15 |
 
-### Icon button — same module
+Fills (`button.rs:130-165`, `440-520`): the button paints a **fill only**, no border.
 
-30×30 medium, 24×24 small, icon 14–16 px, no label, `aria-label` required, rest icon `--muted`, hover icon `--foreground`, pressed icon `--tint`.
+| Variant | Rest | Hover | Pressed | Content |
+|---|---|---|---|---|
+| primary | `--accent` | `--accent-hover` | `--accent-pressed` | `--on-accent` |
+| secondary | `--raised` | `--line` | `--line-2` | `--foreground` |
+| ghost | transparent | `--raised` | `--line` | `--foreground` |
+| danger | `--danger` at 14 % | 22 % | 30 % | `--danger` |
 
-### Text field and select trigger — `controls/input.rs`, `tokens.rs:305-331`
+A selected secondary or ghost button takes the tint at the same 14/22/30 % and tint
+text. Disabled: fill and content at 45 % (`crates/bolt/src/tokens.rs:352`). Icon-only keeps the size's
+height and is 32 px wide at regular (24 inline, 44 large). `w_full()` stretches a
+button; the review dialog's default action uses it.
 
-Height 30 (24 inline in dense toolbars, 44 large), padding x 12 (10 inline, 16 large), gap between icon/value/suffix 8, value text 12.5, background `--background`, border `--line`, focus border `--line-2` plus 1.5 px `--tint` ring. Placeholder `--muted`. A trailing keycap is 10.5 mono inside a `--line` border.
+### Segmented control — `primitives::SegmentedControl` (`crates/bolt/src/primitives/segmented_control.rs`)
 
-### Segmented control — `tokens.rs:423-431`
+A `--background` track with a 1 px `--line` border, cut 6 (`crates/bolt/src/tokens.rs:423-431`), 2 px
+padding, 2 px gap. Each segment is 26 px high, 10 px side padding, 6 px gap, 13 px
+icon, 12 px label (`crates/bolt/src/tokens.rs:423-431`). Active segment: a **`--raised` thumb cut 4**
+and **`--strong` text** (`segmented_control.rs:350-380, 420-470`). Inactive: `--muted`,
+hover thumb at `--hover`. Keyboard focus draws a **2 px `--tint` underline** inside the
+segment, never a ring. Disabled: fill and content at 45 % together. A control marked
+`tabs(true)` keeps the same look and exposes the tab roles.
 
-Track: `--background` fill, `--line` border, 2 px inner padding, 2 px gap. Segment: height 26, padding x 10, gap 6, icon 13. Selected segment: `--raised` fill and `--tint` glyph; unselected glyph `--muted`. Disabled: fill and content fade together (library rule).
+### Checkbox — `controls::Checkbox` (`crates/bolt/src/controls/checkbox.rs`)
 
-### Menu and dropdown — `tokens.rs:448-456`
+A **16 px box cut 4** (`crates/bolt/src/tokens.rs:434-438`). Checked: `--accent` fill and a 12 px check
+glyph in `--on-accent` (`checkbox.rs:100-150`). Unchecked: `--line-2` ring
+(`theme.input`). Focus: the 1.5 px tint ring outside the fill (checked) or inside the
+ring (unchecked). Label: 13 px, 10 px gap, vertically centred. Disabled: ring, fill and
+label fade; the label moves to muted. **There is no mixed state.** A group that needs
+one is `GroupCheckbox` below.
 
-Panel: `--raised` fill, `--line-2` border, 8 px vertical padding, 6 px row inset, row height 30, max height 220 before it scrolls, highlighted row wash at 14 % tint. Section heading inside a menu: the uppercase label style. Separator: 1 px `--line`.
+### GroupCheckbox — derived, `src/explorer/usage/cleanup.rs:465-514`
 
-### Checkbox — `controls/checkbox.rs`
+A cleanup group can be partly marked, and Bolt's `Checkbox` cannot draw that. The
+derived box is Bolt's geometry and nothing else: 16 px, `--line-2` 1 px ring at rest,
+`--tint` border plus `--selected-item` wash when on, a 1.5 px `--tint` dash when mixed,
+a `--tint` check when on. It is not a new component style; it is the mixed state Bolt
+omits. Artboards draw this derived box; the app's current square box without the
+chamfer is a deviation to correct in the UI task.
 
-14 px box, `--line-2` border, checked: `--tint` border with `--selection` fill and a `--tint` glyph; label 12.5–13 beside it, line gap 3 px between label and its description. Mixed state draws a dash, never a filled box.
+### Text field and search field — `controls::input`, `controls::search_field`
 
-### Table — `src/explorer/table.rs` on Bolt's table
+Height 30 (24 inline), cut 8, padding x 10, gap 8, value 12.5 px
+(`crates/bolt/src/tokens.rs:391-407`). Fill `--background`, border `--line`; focus adds a 1.5 px tint
+ring; placeholder `--muted`. A trailing action inside the field is a 24×24 icon button;
+a match count is 11.5 px mono, at most 96 px wide. The search field's filter trigger
+(`src/explorer/toolbar.rs:443-470`) is the same 24×24 box, tinted and washed while on.
 
-Header 34 px, header text 12/600 `--muted`, sticky, click to sort with a `--tint` arrow; row 28 px (compact 24); cell padding x 12; separators 1 px `--divider`; hover `--hover`; selected row: `--selection` wash plus a 2 px `--tint` leading edge. Numeric and mono columns right-aligned. The first column takes the remaining width and truncates with an ellipsis.
+### Select trigger — `controls::select_trigger`
 
-### Toast — `toast.rs`
+Same box as a field: 30 px, cut 8, 10 px padding, 8 px gap, 14 px leading icon, 12 px
+chevron (`crates/bolt/src/tokens.rs:391-407`). The open menu is `Menu` below.
 
-Padding x 12 (`Feedback::TOAST_PADDING_X`), title 13 bold, body 12.5, meta 10.5 mono, 8 px gaps, stacks bottom-right, three at most. Live states: success, info, warning, error, with the accent taken from the matching semantic colour.
+### Menu — `composites::menu_popup`, `composites::menu_item`
 
-### Progress
+Panel: `--raised`, 1 px `--line-2`, cut 12, 8 px vertical padding, 6 px row inset, rows
+30 px, max height 220 (`crates/bolt/src/tokens.rs:448-456`). Row: 13 px, 10 px padding, 8 px gap; a
+highlighted row takes `--tint` at 14 % and `--strong` text. Section heading: 11 px
+uppercase label. Separator: 1 px `--line`. Disabled row: 45 %.
 
-Track 2–4 px `--line`, fill `--tint` for work in progress and `--info` for a measured share. Always paired with a mono label (`62%`, `184 210 folders left`) — never a bare bar.
+### Keycap — `primitives::Kbd` (`crates/bolt/src/tokens.rs:359-369`)
 
-### Breadcrumb / path bar — `04-refined-shell.html`
+Mono 10.5/14, 6 px horizontal and 2 px vertical padding, cut 4, `--line` border,
+`--muted` text. On a filled button the keycap instead takes `--on-accent` at 14 % and
+5/1 px padding.
 
-Height 30, `--background` fill, `--line` border, segments 13 px, ancestors `--muted`, current `--strong`, chevron 12 px `--line-2`, hover raises a segment to `--foreground`.
+### Progress — `primitives::Progress` (`crates/bolt/src/primitives/loading_state.rs:188-260`)
 
-### Nav row and volume row — `src/explorer/sidebar.rs`
+A 4 px track (`crates/bolt/src/tokens.rs:928`) of `--tint` at 25 % with a `--tint` fill. One tint, no
+second colour. Clamped 0–1, announced as a progress indicator. Always labelled in
+mono beside it.
 
-Nav row 26–28 px, 16 px horizontal padding, gap 10, glyph 15 `--muted` (active `--tint`), label 13; active row gets the `--selection` wash plus the 2 px `--tint` leading edge. Volume row is taller (auto) with a name line, a mono capacity line, a 3 px usage meter (`--line` track, `--info` fill) and a 22 px eject icon button.
+### StatusChip — `composites::StatusChip` (`crates/bolt/src/composites/status_chip/mod.rs`)
 
-### Island
+A status-bar chip: 26 px high, cut 6, 12 px padding, 8 px gap, 13 px icon
+(`crates/bolt/src/tokens.rs:1799-1803`), on the island fill. Clickable chips take `--raised` on hover
+and `--line` pressed. A toned chip draws its text semibold in the tone; with `wash()` it
+sits on the tone at 12 %.
 
-`--panel` fill, 1 px `--edge` outline, 14 px chamfer top-left and bottom-right, 8 px gutter between islands, no shadow.
+### Island — `composites::Island` (`crates/bolt/src/composites/island.rs`)
 
-### Status bar — `tokens.rs:1787`
+`--panel` fill, 14 px cut top-left/bottom-right (`crates/bolt/src/tokens.rs:1996-2005`), a 1 px
+`--island-edge` hairline, and an 8 px desk gutter between islands and to the window
+edge. No shadow. A side panel docked inside a document repeats the gutter on its left
+and top.
 
-38 px, 12 px text, `--muted` labels with `--strong` values, 14 px gaps, right side for counters and state.
+### Grid — `components::grid` (`crates/bolt/src/components/grid/mod.rs`)
+
+Header 40 px including its 1 px `--line-2` bottom edge, row 31 px (30 + 1 px divider),
+10 px cell padding, mono 12.5 px text, 10.5 px type text, 12 px header icon, 6 px
+header gap, tint at 12 % behind a selected cell (`crates/bolt/src/tokens.rs:1097-1125`). No row-number
+gutter unless the host adds one. The explorer borrows its header height through
+`bolt::fonts::grid_header_height` (`src/explorer/table.rs:900`).
+
+### ListRow — `composites::ListRow` (`crates/bolt/src/composites/list_row.rs`)
+
+Not a widget: the selected/hovered/focused states of a row. Selected: `--selected-row`
+wash and, with `selection_bar(true)`, a 2 px `--tint` bar on the leading edge
+(`list_row.rs:22-40, 80-120`). Hover: `--hover`, only while not selected. Focus: the
+selection wash plus the bar, shown only while focus is visible. Rows have no cut.
+
+### TreeNav and document tree — `components::tree_nav`, `components::document_tree`
+
+Row 26 px, indent 14 px per depth, 12 px side padding, 7 px gap, 12 px chevron, 15 px
+icon, 13 px label, 11 px meta, 2 px selection bar (`crates/bolt/src/tokens.rs:1040-1062`). Indent
+guides run through the depth-0 chevron.
+
+### Splitter — `composites::Splitter` (`crates/bolt/src/composites/splitter/mod.rs`)
+
+A 6 px gutter (`crates/bolt/src/tokens.rs:994-1004`) with a three-dot grip (2 px dots, 3 px gaps,
+12 px total). Drag resizes, arrows step, double-click or Enter collapses. The app's
+sidebar and details handles use the same 6 px hit area with a 2 px tint line on hover
+(`src/explorer/sidebar.rs:1124-1135`).
+
+### Modal — `modals::Modal` (`crates/bolt/src/modals/modal.rs`, metrics `crates/bolt/src/tokens.rs:135-181`)
+
+A cut-18 card, `--panel` fill, 1 px `--line-2` border, over `--overlay` (62 % desk).
+Header **46 px**, padding x **18**, 10 px gap, 16 px icon, **14 px / 700** title, a
+keycap and a 13 px ghost close button. Body padding **18**, blocks 14 px apart, minimum
+96 px. Footer: 18 px side padding, 12 px vertical, 8 px gap, actions right-aligned,
+primary last. Default width 480 (the review dialog sets 560). A danger modal adds a
+2 px `--danger` edge along the header top.
+
+### Toast — `crates/bolt/src/toast.rs` (`crates/bolt/src/tokens.rs:897-918`)
+
+440 px wide, 14 px horizontal and 12 px vertical padding, 4 px kind stripe, 16 px kind
+icon, 12 px close icon, title 13 / body 12.5, meta 11 mono, 8 px row gap, 16 px from the
+document edges, at most **4** stacked (`crates/bolt/src/toast.rs:267`).
+
+### Chart — `chart/` (`crates/bolt/src/chart/mod.rs`, `legend.rs`, `crates/bolt/src/tokens.rs:2285-2305`)
+
+Line/column charts with axes, decimation, a stat line and a legend. Legend chip: 10 px
+square swatch, 4 px gap, 11 px label, 4 px padding, 1 px hairline; a hidden series is at
+40 %. The fileflux Rings chart is **not** this component; see the pattern.
+
+## App patterns
+
+Every pattern cites the Fileflux source that draws it and lists the components it
+composes. Sizes are the app's own; no new token is introduced.
+
+### Window shell — `src/explorer/view.rs:4137-4195`
+
+The desk (`--desk`) with an 8 px outer gutter, the sidebar island, an 8 px gap, the
+document island, then the 38 px status bar at the bottom of the same column
+(`view.rs:4468-4469, 4968`). Islands are `Island`: `--panel`, cut 14, 1 px
+`--island-edge`. Content is 13 px `--foreground`, 8 px gaps
+(`IslandMetrics::GAP`). Components: `Island`, `StatusChip`, `Button`.
+
+### Sidebar — `src/explorer/sidebar.rs:86-112`
+
+290 px default (range 200–600, `src/core/settings.rs:58`), resizable through a 6 px
+handle in the gutter (`sidebar.rs:1124-1135`). Inside, in order:
+
+- Header: 48 px row, 14 px inset, one 30×30 ghost icon button (`sidebar.rs:166-186`).
+- Section label: 11 px, 500, `--muted`, sentence case, 24 px above and 8 px below, 16 px
+  inset (`sidebar.rs:146-157`). This is the app's own label style; it does **not** use
+  `Text::Label` (uppercase, Archivo Expanded) and no uppercase label appears in the
+  sidebar.
+- Nav row: `ListRow` with the 2 px bar, minimum height 26, 16 px side padding, 8 px gap,
+  15 px glyph (`--muted`, `--tint` when active), 13 px label, `--strong` when active
+  (`sidebar.rs:894-960, 1018-1060`).
+- Favorites empty state: a dashed 1 px `--line-2` box, 10 px/12 px padding, 12/17
+  `--muted` text, 16 px inset (`sidebar.rs:307-330`).
+- Network notice: 11 px `--muted` (`sidebar.rs:443-450`).
+- Analyzed row: 26 px, 16 px margin, 8 px padding, 8 px gap, 14 px `--info` pie glyph,
+  label `Disk usage · <name>` at 12 px, trailing state at `--muted`
+  (`sidebar.rs:275-305`).
+- Device row: a `ListRow` of auto height, 8 px vertical padding, 5 px gap; name line 13
+  px, `--strong`; a 3 px meter inset 25 px on `--raised`, `--info` or `--warning` fill;
+  an 11 px mono `N free of N` line; a 22×22 dots button that turns raised with a
+  `--line-2` border while its menu is open (`sidebar.rs:755-856`).
+
+Components: `Island`, `ListRow`, `Button` (ghost/icon-only), `Icon`, `Menu`.
+
+### Explorer toolbar — `src/explorer/toolbar.rs:183-330`
+
+One row, 50 px high, inner padding 14 px left / 10 px right, 6 px gaps, bottom 1 px
+`--line`; when the pane is narrow the search and view toggle move to a second 44 px
+row. Contents: ghost icon buttons for back / forward / up (32×30), the breadcrumb bar
+or path editor (30 px, `--background`, 1 px `--line`, 4 px padding, 7 px per segment,
+13 px text, 12 px chevrons, 6 px gap, `--line-2` chevrons; `toolbar.rs:471-660`), the
+search field with its 24×24 filter trigger, the view toggle (a 28×24 segment set, 2 px
+padding, 2 px gap; raised and `--tint` when active; `toolbar.rs:401-440, 660-695`), and
+one ghost icon-only overflow button. Toolbar controls are Bolt `Button`s.
+
+### Explorer subbar — `src/explorer/view.rs:4774-4870`
+
+44 px high, 20 px side padding, 10 px gaps, 1 px `--row-divider` below. Title: 16 px
+700 `--strong`, at most 200 px wide. Meta beside it: mono 12 `--muted`
+(`3 of 4 items`). Then the flexible gap, secondary `Sort` and `Filter` buttons with
+15 px icons, and the primary `New folder` (or danger `Empty Trash`) at the end.
+
+### Table (details list) — `src/explorer/table.rs:844-910`
+
+Built on `gpui_component::table::DataTable`, not on a Bolt table widget (Bolt has none;
+its `Grid` is the row/cell renderer for data views). Header: the grid's 40 px, 12 px /
+600 `--muted`, sort arrow `--tint`, 1 px `--line` bottom edge. Rows: 28 px in the
+explorer (24 compact), 12 px cell padding, 1 px `--row-divider`, selected row
+`--selected-row` wash + 2 px `--tint` bar, folder glyph 14 px `--info`, name 13 px,
+size and modified 12 px. No row numbers.
+
+### Explorer entries: grid and compact — `src/explorer/entries.rs`, `zoom.rs`
+
+Grid (`src/explorer/zoom.rs:69-88`, Medium — the app's default): a 112 px tile on a
+2 px gap, a 64 × 52 thumb box with the 62 × 46 folder silhouette centred, a 40 px
+label block and a 28 px meta line; name 13 px, item count 11 px mono, both centred.
+Compact (`src/explorer/zoom.rs:119-131`, Medium): a fixed 190 × 32 cell, 2 px apart
+across, a 20 px icon and a one-line 13 px name; the capture places the labels 194 px
+apart inside 24 px side padding and the raised branch starts 4 px down. List: the
+table above. A selected tile or cell takes the `--selected-item` wash; a selected list
+row the `--selected-row` wash plus the 2 px tint bar, never a filled block.
+
+### Details panel — `src/explorer/inspector.rs:641-758`
+
+300 px (range 240–600, `src/core/settings.rs:61-62`), 1 px `--line` on its left, 16 px
+inner margins, scrolls. Preview box: 180 px, `--background`, 1 px `--line`, centred
+glyph. Title 14 px / 700 `--strong`; subtitle 12 px `--muted` (`Folder`, `File · RAW`).
+Facts: 12 px rows, 8 px apart, term `--muted` left, value mono right-aligned, wrapping
+(`inspector.rs:727-758`). Empty selection ends with a 24 px-padded 12/18 centred hint.
+The permissions editor below it (`src/explorer/permissions.rs:717-870`) is the same
+definition-list style: a 12 px/600 `Permissions` heading, an Owner select (30 px, cut 8,
+10 px padding, 12 px chevron), three permission classes with a 74×22 option cell per
+choice, an 11 px/600 `Allow executing` checkbox row, and a Group select.
+
+### Status bar — `src/explorer/view.rs:4968-5180`
+
+38 px on the desk, 16 px side padding, 14 px gaps, 12 px `--muted`. Left: the count
+`N items` / `N selected · size` in `--foreground` when a selection exists. Right: a 6 px
+success square with the volume's `N free of N`, or a warning line. The disk usage view
+replaces the left text with its own footer (`usage_view.rs:275-330`) and keeps the
+volume line on the right.
+
+### Disk usage subbar — `src/explorer/usage_view.rs:34-52, 100-270`
+
+44 px, 20 px padding, 10 px gaps, 1 px `--row-divider`: a 16 px/700 `Disk usage`
+title, then the mono trail of folder segments (`12 px`, `/` separators in `--line-2`,
+ancestors `--muted`, current `--strong`), the stale `freed space is an estimate` note
+(11 px mono `--warning` with a 12 px icon), the `Usage`/`Cleanup` segmented tab list,
+the `Treemap`/`Rings` segmented chart toggle (disabled on Cleanup), and one secondary
+`Stop` / `Analyze again` button.
+
+### Ranked list and Rings chart — `src/explorer/usage_view.rs:340-460`, `rings.rs`
+
+Rings: a 360 px column, 14 px padding, 1 px `--line` on its right; the 332 px chart
+centred, the folder name 15/700 and its size mono 11 in the 38 %-radius hole; the three
+largest top-level rows as a legend under it (8 px swatch, 8 px gap, 12 px name
+`--foreground`, size mono `--strong`, 6 px row gap). Chart colours are the documented
+ladder of `src/core/usage_chart.rs:330-430`: hue `.600`, saturation `.78`, lightness
+`.66 − .07 × branch step − .05 × (depth − 1)`, clamped `.28–.70`; the folded rest is
+`hsl(.76,.08,.28)`. Three rings, centre hole 38 % of the radius, slices start at 12
+o'clock and run clockwise; the selected slice is 15 % lighter. List: 40 px header
+(`Name`, `Share`, `Size on disk`, `Items`), 28 px rows, 12 px padding, the share as a
+6 px `--line` bar with a `--info` fill, numbers mono 12 right-aligned, selected row
+`--selected-row` + 2 px bar, 14 px chevron and 14 px folder glyph, folder name 13 px.
+
+### Treemap — derived, `src/explorer/usage/treemap_view.rs:42-69, 405-575`
+
+Bolt has no treemap. The composition, in the app's own surfaces:
+
+- **Ground.** The map column is `--background` with 14 px padding; a 24 px header row
+  (the folder's name 10.5 / 800 uppercase `--muted`, then the mono path, size and item
+  count, and an inline `Up a level`) and an 18 px legend row sit above and below it
+  (`treemap_view.rs:42-45, 352-380`).
+- **Tile.** Every tile is a `--panel` surface with a 1 px `--line` hairline, cut 6 for
+  the top level and 4 deeper (the two documented control cuts), and a 3 px
+  `--background` gutter on every side, so the map reads as nested panels floating on
+  the field (`treemap_view.rs:47-63`). No tile is a bare coloured rectangle.
+- **Kind swatch, not a fill.** The kind is an **8 px swatch** at the start of the
+  tile's 22 px header row, followed by the name (13 / 600 `--strong`) and its size
+  (mono 12, right); a deeper tile keeps a 16 px mono 12 row with the same swatch
+  (`treemap_view.rs:47-50`). The swatch is the semantic colour mixed over `--panel`
+  at 24 / 34 / 46 % by depth (`treemap_view.rs:66`, `474-500`) — the same value the
+  findings panel and the legend use — and the body stays `--panel`. `--kind-none`
+  uses `--raised`/`--line-2` and carries no hue.
+- **Reclaimable hatch.** Diagonal 1 px `--strong` at 10 %, 7 px step, painted over the
+  body (`treemap_view.rs:57-64, 528-575`). Independent of kind; the legend names it.
+- **Selection and focus.** Selection is the `--selected-item` wash (tint at 12 %)
+  plus a 2 px `--tint` inset edge; the keyboard cursor a 1.5 px ring 3 px inside; hover `--hover`. Three
+  different visuals (`treemap_view.rs:56-60`).
+
+### Findings panel — `src/explorer/usage/panel.rs:45-520`
+
+320 px, 14 px padding, 14 px gaps, 1 px `--line` on its left. Section label: 10.5 px /
+800 `--muted`, sentence case (`panel.rs:196-204`) — the app's panel label, not Bolt's
+uppercase `Label`. Selection block: relative path mono 12 `--muted`, name 13/600
+`--strong` with an 8 px kind swatch and 12 px kind label, size mono 16/500 `--strong`
+beside `N% of the analysis` mono 12 `--muted`, then 12 px facts 4 px apart (term muted,
+value mono right). Findings: rows with a Bolt `Checkbox` (16 px keycap box), title 12
+`--muted` and size mono 12 `--strong`, path mono 12 `--foreground`, 6 px vertical
+padding, `--row-divider` bottom. Marked block: `N folders` with mono 12 `--strong`
+size, a **3 px** meter (`--line` track, `--info` used and `--success` marked,
+`panel.rs:455-470`), two mono 12 `--muted` projection lines, and one full-width primary
+`Review…` button. A trailing `--warning` line for marks elsewhere.
+
+### Cleanup table — `src/explorer/usage/cleanup.rs:36-48, 180-460`
+
+34 px header: `Folder`, `Project marker`, `Items`, `Last modified`, `Size on disk`, 12
+px/600 `--muted`, 12 px padding, fixed column widths (40 check, 180 hint, 96 items, 126
+modified, 116 size), 1 px `--line` beneath. Group row: 34 px, 1 px `--line` above and
+below; `GroupCheckbox`, label 13/600 `--strong`, folder count mono 12, the safety note
+12 `--muted`. Folder row: 28 px, `--row-divider` bottom, `Checkbox`, relative path mono
+12, marker 12 `--muted`, items/date mono 12 `--muted` right, size mono 12 `--strong`
+right; a marked row takes the `--selected-item` wash.
+
+### Review dialog — `src/explorer/usage/review.rs:38-205`
+
+Bolt `Modal`, width 560: header 46 px with the trash icon, `Review N marked folder(s)`
+14/700, an `Esc` keycap and the close button; body 18 px padding — a 12.5 `--muted`
+lead paragraph, 28 px rows (relative path mono 12, size mono 12 `--strong`,
+`--row-divider`), a 13/600 `Total` line with the mono total, and the mono 12 `--muted`
+projection; footer 18/12 padding, 8 px gap — secondary `Cancel`, danger
+`Delete permanently…` (soft red fill + `--danger` text), then the primary `Move to
+Trash`. Escape, the scrim and Cancel keep the marks.
+
+### Menu (app usage) — `src/explorer/menu_tree.rs`
+
+Bolt's menu: `--raised`, cut 12, 1 px `--line-2`, 8 px vertical padding, 6 px row inset,
+30 px rows, 14 % tint highlight, 13 px labels, mono 10.5 shortcut hints right-aligned,
+section headings 11 px uppercase `--muted`, 1 px separators. Disabled rows at 45 %.
 
 ## Rules
 
-1. Corners square; chamfer only islands (14), controls (6), large CTAs (10).
-2. Selection = wash + 2 px tint edge. Never a filled row, never a border on all sides.
-3. Hover and keyboard focus are different: hover changes fill, focus draws the 1.5 px tint ring inside the control.
-4. One filled accent control per view at most; everything else is border or ghost.
-5. Data that must align (sizes, dates, permissions, counts, paths) is JetBrains Mono and right-aligned; prose is Archivo.
-6. Uppercase Archivo Expanded labels only for section headings, never for actions.
-7. Icons are stroke, 24 viewBox, width 2, `currentColor`; size 13–16 inside controls.
-8. Density is the library's: 28 px rows, 30 px controls, 8 px gaps. A screen that needs more room raises the number of columns, not the row height.
-9. Destructive actions are `--danger` text with a confirmation, never a filled red button, unless the dialog is the only content.
-10. Numbers never sit on top of a bar or an icon: a bar gets its own column, and the number its own right-aligned column.
+1. Corners are square. Only the documented cuts exist, only top-left and bottom-right.
+2. Selection is the wash plus a 2 px tint edge. Never a filled row, never a border on
+   all four sides.
+3. Hover and keyboard focus are different: hover changes a fill, focus draws the 1.5 px
+   tint ring (or the segmented control's 2 px underline).
+4. One filled accent control per view. Danger buttons are the exception Bolt defines:
+   a soft `--danger` fill at 14 % with `--danger` text, never a solid red block.
+5. Data that must align (sizes, dates, counts, paths) is JetBrains Mono; prose is
+   Archivo.
+6. Uppercase Archivo Expanded is Bolt's `Text::Label` role. The fileflux sidebar and
+   usage panel labels are 11 px / 10.5 px sentence-case `--muted`; neither is
+   uppercase.
+7. Icons are the bundled lucide set: 24 viewBox, stroke 2, `currentColor`, sized per
+   component (13–16 px in controls, 14–15 px in rows).
+8. Density is the library's: 28 px rows, 30 px controls, 8 px gaps. A screen that needs
+   more room adds columns or collapses to two toolbar rows; it never invents a row
+   height.
+9. A table is Bolt's `Grid` (40 px header, 31 px rows) or `ListRow`s; there is no table
+   widget. The explorer's `DataTable` borrows the grid header metrics.
+10. Numbers never sit on a bar or an icon: a bar has its own column, the number its own
+    right-aligned column.
+11. A surface that is not an island still has a hairline and a documented cut; a tile, a
+    card and a menu are never a bare fill.
 
 ## Not in Bolt
 
-Marked so nobody fills the gap by invention: a sunburst or any chart primitive, a virtualised tree with connector lines, a sidebar section with a per-item action menu (the library has menus, not this composition), and a two-pane splitter. These are Fileflux compositions and must be specified in the feature's artboard before they are built.
+These are Fileflux compositions, specified above as patterns so they are not invented
+per screen: the **treemap** and the **Rings sunburst** (Bolt's `chart/` draws line and
+column charts only, no radial chart), the **breadcrumb bar** (no Bolt component; the
+app builds it from a 30 px field shell and 13 px segments), the **resizable sidebar and
+details panel** (Bolt's `Splitter` is the gutter inside a split; the app keeps the pane
+width itself), and the **permissions matrix** (three classes × three choices of 74×22
+option cells). Everything else on a screen is a listed component.
 
-### Treemap — derived, `design/refined-usage/05-treemap-panel.html`
+## Artboard component names
 
-Everything here composes the tokens above; no new colour, radius or type size enters the system. The reference is disktree, the rules are Fileflux's.
+Every `data-component` value used by `design/refined-usage/01-06`, and the entry it
+instantiates. A name absent from this table does not belong in an artboard.
 
-- **Kind fills.** `code`/`cache`/`toolchain`/`git`/`media` are `--info`/`--warning`/`--success`/`--muted`/`--danger` mixed over `--panel` at **24 % / 34 % / 46 %** for depth 1 / 2 / 3, so a deeper tile of the same kind is lighter. Levels cap at depth 3 because 46 % is the last mix that keeps `--strong` text above 4.5:1. A kind is a fill, never a text colour, and a tile never uses `--tint` or `--accent`.
-
-| Token | depth 1 | depth 2 | depth 3 | Base |
-|---|---|---|---|---|
-| `--kind-code` | `#27344C` | `#304363` | `#3B5580` | `--info` |
-| `--kind-cache` | `#493A1D` | `#614C21` | `#7E6126` | `--warning` |
-| `--kind-toolchain` | `#2A4135` | `#345643` | `#416F54` | `--success` |
-| `--kind-git` | `#2E2C32` | `#3B3840` | `#4A474F` | `--muted` |
-| `--kind-media` | `#492525` | `#612E2C` | `#7E3936` | `--danger` |
-| `--kind-none` | `#1A181E` | `#1F1D24` | `#242129` | `--raised` → `--line-2`, no hue |
-
-A folder with no kind match takes `--kind-none`, so a coloured tile always means a classified kind.
-- **Hatch, the reclaimable mark.** `--hatch` is `repeating-linear-gradient(45deg, rgba(247,244,247,.10) 0 1px, transparent 1px 7px)` — `--strong` at 10 % — painted as a `background-image` over the kind fill. It is independent of colour, so a hatched `--kind-cache` and a hatched `--kind-code` read the same, and the legend names it.
-- **Selection** is rule 2 applied to a tile: the `--selection` wash plus a 2 px `--tint` inset edge, painted **over** the subtree because a tile's children would otherwise cover it. Keyboard focus is the 1.5 px `--tint` ring traced 3 px inside the tile; hover is `--hover` over the tile. Hover, focus and selection stay three different visuals.
-- **Labels.** A top-level tile owns a 22 px band: name 13/600 `--strong` left, size mono 12 `--strong` right. Deeper tiles carry a 16 px mono 12 name row. The band is the tile's only hit target for zooming, so a parent never steals its children's clicks. A tile too small for either text keeps a full-tile button with an `aria-label`.
-- **Layout limits.** Children are drawn only while the area is at least 2400 px² and each side at least 60 px; children under 2600 px² fold into one `others` tile, which is what keeps slivers out of the map.
-- **Findings panel.** A 320 px column split by a 1 px `--line` border, 14 px padding, blocks separated by `--divider` rows. The selected size is mono 16/500 — the subbar H1 size in the data face — and the disk meter is the progress rule with `--info` for the measured share and `--success` for the part that is marked for removal.
-- **Cleanup group rows.** 34 px, `--line` above and below, label 13/600 `--strong`, folder count mono 12 `--strong`, safety note 12 `--muted`; the group checkbox shows the mixed state as a dash.
-- **Review dialog.** An island (14 px chamfer, `--panel`, 1 px `--line-2`) over a scrim of `--desk` at 82 %; the default action is the view's one filled `--accent` control and "Delete permanently…" is `--danger` text per rule 9.
+| `data-component` | Entry in this file |
+|---|---|
+| `breadcrumb` | Explorer toolbar (app pattern): breadcrumb bar |
+| `breadcrumb-separator` | Explorer toolbar (app pattern): breadcrumb chevron |
+| `button-danger` | Button (component): danger variant |
+| `button-primary` | Button (component): primary variant |
+| `button-secondary` | Button (component): secondary variant |
+| `chart-legend` | Ranked list and Rings chart (app pattern): legend |
+| `checkbox-off` | Checkbox (component): unchecked |
+| `checkbox-on` | Checkbox (component): checked |
+| `cleanup-group` | Cleanup table: group row |
+| `cleanup-header` | Cleanup table: header row |
+| `cleanup-row` | Cleanup table: folder row |
+| `cleanup-table` | Cleanup table (app pattern) |
+| `details-hint` | Details panel: empty-selection hint |
+| `details-panel` | Details panel (app pattern) |
+| `details-preview` | Details panel: preview box |
+| `details-subtitle` | Details panel: subtitle |
+| `details-title` | Details panel: title |
+| `device-row` | Sidebar (app pattern): device row |
+| `fact-row` | Details panel: fact row / Grid (definition list) |
+| `favorites-empty` | Sidebar (app pattern): Favorites empty state |
+| `finding-row` | Findings panel: finding row |
+| `findings-list` | Findings panel: Worth a look list |
+| `findings-panel` | Findings panel (app pattern) |
+| `group-checkbox-off` | GroupCheckbox (derived): unchecked |
+| `group-checkbox-on` | GroupCheckbox (derived): checked |
+| `icon-button` | Button (component) — icon-only, ghost/secondary |
+| `island` | Island (component) — the desktop pane |
+| `keycap` | Keycap (component) / Kbd |
+| `kind-swatch` | Treemap (derived pattern): kind swatch |
+| `list` | Explorer entries: grid and compact (app pattern) |
+| `list-row` | ListRow (component) / Explorer entries: compact row |
+| `meter` | Findings panel: marked meter |
+| `modal` | Modal (component) |
+| `modal-body` | Modal (component): body |
+| `modal-footer` | Modal (component): footer |
+| `modal-header` | Modal (component): header |
+| `nav-row` | ListRow + Sidebar nav row |
+| `panel-block` | Findings panel: block |
+| `panel-marked-block` | Findings panel: marked block and meter |
+| `panel-section-label` | Findings panel: section label |
+| `permission-cell` | Details panel: permission choice cell / Allow executing |
+| `permission-grid` | Details panel: permissions matrix header |
+| `permission-row` | Details panel: permission class row |
+| `permissions-heading` | Details panel: permissions editor heading |
+| `review-row` | Review dialog (app pattern): marked-folder row |
+| `ring-chart` | Ranked list and Rings chart (app pattern) |
+| `ring-chart-panel` | Ranked list and Rings chart (app pattern): chart column |
+| `scrim` | Modal (component): overlay |
+| `search-field` | Text field and search field (component) |
+| `segment` | SegmentedControl (component): one segment |
+| `segmented-control` | SegmentedControl (component) |
+| `select-trigger` | Select trigger (component) |
+| `share-bar` | Ranked list and Rings chart (app pattern): share bar |
+| `sidebar` | Sidebar (app pattern) |
+| `sidebar-section-label` | Sidebar (app pattern): section label |
+| `status-bar` | Status bar (app pattern) |
+| `status-chip` | StatusChip (component) |
+| `subbar` | Explorer subbar (app pattern) |
+| `table` | Table (details list) (app pattern) / Grid (component) |
+| `table-header` | Table (details list): header row |
+| `table-row` | Table (details list): row |
+| `toolbar` | Explorer toolbar (app pattern) |
+| `treemap` | Treemap (derived pattern) |
+| `treemap-column` | Treemap (derived pattern): map column |
+| `treemap-header` | Treemap (derived pattern): header row |
+| `treemap-legend` | Treemap (derived pattern): legend row |
+| `treemap-selection-edge` | Treemap (derived pattern): selection edge |
+| `treemap-selection-wash` | Treemap (derived pattern): selection wash |
+| `treemap-tile` | Treemap (derived pattern): tile |
+| `treemap-tile-band` | Treemap (derived pattern): tile header row |
+| `treemap-tile-body` | Treemap (derived pattern): tile body |
+| `treemap-tile-hatch` | Treemap (derived pattern): reclaimable hatch |
+| `usage-status` | Disk usage subbar and footer (app pattern) |
+| `usage-subbar` | Disk usage subbar (app pattern) |
+| `warning-line` | Findings panel: estimate warning |
