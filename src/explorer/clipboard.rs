@@ -2,9 +2,10 @@
 //!
 //! Copy and Cut keep the paths in the app (see [`ClipboardState`]) and also
 //! write them to the system clipboard as files with a copy or cut operation
-//! (`ClipboardItem::new_files`: `x-special/gnome-copied-files`,
-//! `text/uri-list` and the paths as text), so other file managers paste them
-//! and a terminal gets paths. Paste first looks at the system clipboard:
+//! (`ClipboardItem::new_files`, offered only as `x-special/gnome-copied-files`
+//! and `text/uri-list`), so other file managers paste them and chat
+//! applications and browsers attach them. Copying one image also adds its PNG
+//! once it is ready (see [`Explorer::attach_clipboard_png`]). Paste first looks at the system clipboard:
 //! files another application copied or cut there, or text of `file://` URIs
 //! or absolute paths, one per line, optionally after a `copy`/`cut` line,
 //! replace the internal clipboard. Paste runs `core::ops::transfer` off the UI thread
@@ -13,19 +14,22 @@
 //! pump below turns it into a modal that waits its turn in the dialog queue
 //! and sends the answer back.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use fileflux::core::Location;
 use fileflux::core::clipboard::ClipboardAction;
+use fileflux::core::clipboard_image::png_for_clipboard;
 use fileflux::core::ops::Conflict;
 use gpui::{Context, Task, Window};
 
 use super::devices::job_paths;
 use super::ops::paste::{
     ClipMode, ConflictAnswer, ConflictLink, ConflictRequest, PasteInto, PasteJob, PastePlan,
-    SystemClipboard, clip_notice, clipboard_item, clipboard_text, paste_target, paste_title,
-    plan_paste, system_clipboard_action,
+    SystemClipboard, clip_notice, clipboard_image_source, clipboard_item, clipboard_item_with_png,
+    clipboard_still_holds, clipboard_text, paste_target, paste_title, plan_paste,
+    system_clipboard_action,
 };
 use super::ops::{DialogState, Job, Report, Severity};
 use super::progress::Unit;
@@ -77,9 +81,49 @@ impl Explorer {
         let text = clipboard_text(&paths);
         cx.write_to_clipboard(clipboard_item(mode, &paths));
         self.tab_mut().state.set_notice(clip_notice(mode, &paths));
-        self.clipboard.set(mode, paths);
+        let image = clipboard_image_source(mode, &paths);
+        let generation = self.clipboard.set(mode, paths.clone());
         self.clipboard_text = Some(text);
+        if let Some(image) = image {
+            self.attach_clipboard_png(generation, paths, image, cx);
+        }
         cx.notify();
+    }
+
+    /// Makes the PNG of a copied image off the UI thread, then puts the copy
+    /// back on the system clipboard with it, as long as the clipboard still
+    /// holds that copy: another Copy, or anything another application put
+    /// there meanwhile, wins.
+    fn attach_clipboard_png(
+        &mut self,
+        generation: u64,
+        paths: Vec<PathBuf>,
+        image: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let png = cx
+            .background_executor()
+            .spawn(async move { png_for_clipboard(&image) });
+        cx.spawn(async move |this, cx| {
+            let Some(png) = png.await else {
+                return;
+            };
+            let attached = this.update(cx, |this, cx| {
+                let current = this.clipboard.get().map(|held| held.generation);
+                let Some(expected) = this.clipboard_text.clone() else {
+                    return;
+                };
+                if current == Some(generation)
+                    && clipboard_still_holds(&expected, cx.read_from_clipboard().as_ref())
+                {
+                    cx.write_to_clipboard(clipboard_item_with_png(&paths, png));
+                }
+            });
+            if let Err(error) = attached {
+                log::debug!("the explorer closed before the copied image was ready: {error}");
+            }
+        })
+        .detach();
     }
 
     /// Brings the internal clipboard in line with the system one: it is

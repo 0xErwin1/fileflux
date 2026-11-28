@@ -19,13 +19,14 @@ use chrono::{DateTime, TimeZone};
 use fileflux::core::clipboard::{
     ClipboardAction, ClipboardFiles, format_plain_paths, parse_clipboard_files,
 };
+use fileflux::core::clipboard_image::is_clipboard_image;
 use fileflux::core::ops::{
     self as core_ops, Conflict, ItemOutcome, Mode, TransferError, TransferReport, rename_noreplace,
 };
 use fileflux::core::places::format_bytes;
 use fileflux::core::reason::plain_reason;
 use fileflux::core::trash::{self, TrashError};
-use gpui::{ClipboardItem, FileOperation};
+use gpui::{ClipboardEntry, ClipboardItem, FileOperation, Image, ImageFormat};
 use rustix::io::Errno;
 
 use super::{
@@ -243,10 +244,39 @@ pub(crate) fn clip_mode(operation: FileOperation) -> ClipMode {
 }
 
 /// What Copy and Cut put on the system clipboard: the files with their
-/// operation, which gpui offers as `x-special/gnome-copied-files`,
-/// `text/uri-list` and plain text (see [`clipboard_text`]).
+/// operation, which gpui offers to other applications only as files
+/// (`x-special/gnome-copied-files` and `text/uri-list`), so chat applications
+/// and browsers attach them. The item still carries the paths as its text
+/// (see [`clipboard_text`]) for Fileflux's own checks.
 pub(crate) fn clipboard_item(mode: ClipMode, paths: &[PathBuf]) -> ClipboardItem {
     ClipboardItem::new_files(paths.iter().cloned(), file_operation(mode))
+}
+
+/// The image Copy also puts on the clipboard as PNG: the only path, when it
+/// is an image. Cut and several paths put none.
+pub(crate) fn clipboard_image_source(mode: ClipMode, paths: &[PathBuf]) -> Option<PathBuf> {
+    match (mode, paths) {
+        (ClipMode::Copy, [one]) if is_clipboard_image(one) => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// A copied image file with its PNG next to it, which gpui offers as
+/// `image/png` besides the files.
+pub(crate) fn clipboard_item_with_png(paths: &[PathBuf], png: Vec<u8>) -> ClipboardItem {
+    let mut item = clipboard_item(ClipMode::Copy, paths);
+    item.entries.push(ClipboardEntry::Image(Image::from_bytes(
+        ImageFormat::Png,
+        png,
+    )));
+    item
+}
+
+/// Whether the system clipboard still holds what Copy wrote as `expected`.
+/// An unreadable clipboard is not proof that it does.
+pub(crate) fn clipboard_still_holds(expected: &str, system: Option<&ClipboardItem>) -> bool {
+    let system = system.and_then(ClipboardItem::text);
+    system.is_some() && !clipboard_is_stale(expected, system.as_deref())
 }
 
 /// Whether the system clipboard no longer holds what Copy/Cut wrote. An

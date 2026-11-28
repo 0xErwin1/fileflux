@@ -189,6 +189,57 @@ fn copy_and_cut_write_files_with_their_operation_and_the_paths_as_text() {
 }
 
 #[test]
+fn only_copying_one_image_puts_it_on_the_clipboard_as_png() {
+    assert_eq!(
+        clipboard_image_source(ClipMode::Copy, &paths(&["/x/a.JPG"])),
+        Some(PathBuf::from("/x/a.JPG"))
+    );
+    assert_eq!(
+        clipboard_image_source(ClipMode::Cut, &paths(&["/x/a.png"])),
+        None
+    );
+    assert_eq!(
+        clipboard_image_source(ClipMode::Copy, &paths(&["/x/a.png", "/x/b.png"])),
+        None
+    );
+    assert_eq!(
+        clipboard_image_source(ClipMode::Copy, &paths(&["/x/doc.pdf"])),
+        None
+    );
+    assert_eq!(clipboard_image_source(ClipMode::Copy, &[]), None);
+}
+
+#[test]
+fn the_png_rides_next_to_the_files_and_their_text() {
+    let list = paths(&["/x/a.jpg"]);
+    let item = clipboard_item_with_png(&list, b"PNG".to_vec());
+    assert_eq!(item.file_paths(), Some(list));
+    assert_eq!(item.file_operation(), Some(FileOperation::Copy));
+    assert_eq!(item.text().as_deref(), Some("/x/a.jpg"));
+    let images: Vec<_> = item
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some((image.format, image.bytes.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, vec![(gpui::ImageFormat::Png, b"PNG".to_vec())]);
+}
+
+#[test]
+fn the_png_is_added_only_while_the_system_clipboard_still_holds_the_copy() {
+    let ours = files_item(FileOperation::Copy, &["/x/a.jpg"]);
+    assert!(clipboard_still_holds("/x/a.jpg", Some(&ours)));
+    assert!(!clipboard_still_holds(
+        "/x/a.jpg",
+        Some(&text_item("something else"))
+    ));
+    // Unreadable is not proof it is still ours.
+    assert!(!clipboard_still_holds("/x/a.jpg", None));
+}
+
+#[test]
 fn files_another_application_copied_replace_our_clipboard() {
     let exists = |_: &Path| true;
     let adopted = |written, mode, system: ClipboardItem| {
