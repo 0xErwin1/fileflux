@@ -163,3 +163,27 @@ Nav row 26–28 px, 16 px horizontal padding, gap 10, glyph 15 `--muted` (active
 ## Not in Bolt
 
 Marked so nobody fills the gap by invention: a sunburst or any chart primitive, a virtualised tree with connector lines, a sidebar section with a per-item action menu (the library has menus, not this composition), and a two-pane splitter. These are Fileflux compositions and must be specified in the feature's artboard before they are built.
+
+### Treemap — derived, `design/refined-usage/05-treemap-panel.html`
+
+Everything here composes the tokens above; no new colour, radius or type size enters the system. The reference is disktree, the rules are Fileflux's.
+
+- **Kind fills.** `code`/`cache`/`toolchain`/`git`/`media` are `--info`/`--warning`/`--success`/`--muted`/`--danger` mixed over `--panel` at **24 % / 34 % / 46 %** for depth 1 / 2 / 3, so a deeper tile of the same kind is lighter. Levels cap at depth 3 because 46 % is the last mix that keeps `--strong` text above 4.5:1. A kind is a fill, never a text colour, and a tile never uses `--tint` or `--accent`.
+
+| Token | depth 1 | depth 2 | depth 3 | Base |
+|---|---|---|---|---|
+| `--kind-code` | `#27344C` | `#304363` | `#3B5580` | `--info` |
+| `--kind-cache` | `#493A1D` | `#614C21` | `#7E6126` | `--warning` |
+| `--kind-toolchain` | `#2A4135` | `#345643` | `#416F54` | `--success` |
+| `--kind-git` | `#2E2C32` | `#3B3840` | `#4A474F` | `--muted` |
+| `--kind-media` | `#492525` | `#612E2C` | `#7E3936` | `--danger` |
+| `--kind-none` | `#1A181E` | `#1F1D24` | `#242129` | `--raised` → `--line-2`, no hue |
+
+A folder with no kind match takes `--kind-none`, so a coloured tile always means a classified kind.
+- **Hatch, the reclaimable mark.** `--hatch` is `repeating-linear-gradient(45deg, rgba(247,244,247,.10) 0 1px, transparent 1px 7px)` — `--strong` at 10 % — painted as a `background-image` over the kind fill. It is independent of colour, so a hatched `--kind-cache` and a hatched `--kind-code` read the same, and the legend names it.
+- **Selection** is rule 2 applied to a tile: the `--selection` wash plus a 2 px `--tint` inset edge, painted **over** the subtree because a tile's children would otherwise cover it. Keyboard focus is the 1.5 px `--tint` ring traced 3 px inside the tile; hover is `--hover` over the tile. Hover, focus and selection stay three different visuals.
+- **Labels.** A top-level tile owns a 22 px band: name 13/600 `--strong` left, size mono 12 `--strong` right. Deeper tiles carry a 16 px mono 12 name row. The band is the tile's only hit target for zooming, so a parent never steals its children's clicks. A tile too small for either text keeps a full-tile button with an `aria-label`.
+- **Layout limits.** Children are drawn only while the area is at least 2400 px² and each side at least 60 px; children under 2600 px² fold into one `others` tile, which is what keeps slivers out of the map.
+- **Findings panel.** A 320 px column split by a 1 px `--line` border, 14 px padding, blocks separated by `--divider` rows. The selected size is mono 16/500 — the subbar H1 size in the data face — and the disk meter is the progress rule with `--info` for the measured share and `--success` for the part that is marked for removal.
+- **Cleanup group rows.** 34 px, `--line` above and below, label 13/600 `--strong`, folder count mono 12 `--strong`, safety note 12 `--muted`; the group checkbox shows the mixed state as a dash.
+- **Review dialog.** An island (14 px chamfer, `--panel`, 1 px `--line-2`) over a scrim of `--desk` at 82 %; the default action is the view's one filled `--accent` control and "Delete permanently…" is `--danger` text per rule 9.

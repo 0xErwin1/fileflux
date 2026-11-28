@@ -30,6 +30,20 @@
       "tradeoff": "Access as a three-column grid and the group as a menu; the panel needs 520px to keep the columns readable",
       "width": 1440,
       "height": 1000
+    },
+    {
+      "file": "05-treemap-panel.html",
+      "title": "Treemap with findings panel",
+      "tradeoff": "The map answers what is big at a glance and the panel answers what can go safely; colour carries kind only, so an exact size needs the panel or the Rings mode",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "06-cleanup-tab.html",
+      "title": "Cleanup tab and review",
+      "tradeoff": "Grouped by kind behind one group checkbox, many folders go in two clicks; the per-group safety note is the only guard against removing something still needed",
+      "width": 1440,
+      "height": 900
     }
   ]
 }
