@@ -131,13 +131,25 @@ fn walk_tree(root: &Path, cancel: &AtomicBool, progress: &Progress) -> io::Resul
 
 /// Adds the allocated bytes of one inode, once per `(device, inode)`.
 fn add_blocks(meta: &std::fs::Metadata, progress: &Progress, seen: &mut HashSet<(u64, u64)>) {
-    // Only multiply-linked files can repeat; the set stays small.
-    if meta.nlink() > 1 && !meta.is_dir() && !seen.insert((meta.dev(), meta.ino())) {
+    if hard_link_key(meta).is_some_and(|key| !seen.insert(key)) {
         return;
     }
     progress
         .bytes
-        .fetch_add(meta.blocks().saturating_mul(512), Ordering::Relaxed);
+        .fetch_add(allocated_bytes(meta), Ordering::Relaxed);
+}
+
+/// The space an entry occupies on disk: its allocated blocks, not its
+/// apparent size, so a sparse file counts what it really uses.
+pub fn allocated_bytes(meta: &std::fs::Metadata) -> u64 {
+    meta.blocks().saturating_mul(512)
+}
+
+/// The `(device, inode)` pair under which an entry must be counted once, for
+/// a file with more than one name. `None` when the entry cannot repeat (one
+/// name, or a folder), so the set of seen pairs stays small.
+pub fn hard_link_key(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    (meta.nlink() > 1 && !meta.is_dir()).then(|| (meta.dev(), meta.ino()))
 }
 
 #[cfg(test)]
