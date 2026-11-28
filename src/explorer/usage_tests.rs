@@ -11,13 +11,14 @@ use super::*;
 use crate::explorer::arrange::Arrangement;
 use crate::explorer::ops::{MenuCommand, MenuRow, MenuTarget, menu_rows};
 use crate::explorer::state::View;
+use fileflux::core::usage_chart;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(tag: &str) -> io::Result<Self> {
+    pub(super) fn new(tag: &str) -> io::Result<Self> {
         let root = std::env::temp_dir().join(format!(
             "fileflux-usage-ui-{tag}-{}-{}",
             std::process::id(),
@@ -26,7 +27,7 @@ impl Scratch {
         fs::create_dir_all(&root)?;
         Ok(Self(root))
     }
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -37,7 +38,7 @@ impl Drop for Scratch {
     }
 }
 
-fn sample(root: &Path) -> io::Result<()> {
+pub(super) fn sample(root: &Path) -> io::Result<()> {
     fs::create_dir_all(root.join("a/deep"))?;
     fs::create_dir_all(root.join("b"))?;
     fs::write(root.join("top.bin"), vec![1u8; 30_000])?;
@@ -47,14 +48,14 @@ fn sample(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn tree_of(root: &Path) -> io::Result<UsageTree> {
+pub(super) fn tree_of(root: &Path) -> io::Result<UsageTree> {
     match analyze(root, &AtomicBool::new(false), &UsageProgress::default())? {
         UsageEnd::Done(tree) => Ok(tree),
         UsageEnd::Cancelled => Err(io::Error::other("cancelled")),
     }
 }
 
-fn ready(root: &Path) -> io::Result<UsageSession> {
+pub(super) fn ready(root: &Path) -> io::Result<UsageSession> {
     let mut session = UsageSession::walking(root.to_path_buf());
     session.finish(tree_of(root)?);
     Ok(session)
@@ -827,6 +828,7 @@ fn arrow_keys_move_the_cursor_and_the_selection_between_slices_and_rings() -> io
     let scratch = Scratch::new("keys")?;
     sample(scratch.path())?;
     let mut session = ready(scratch.path())?;
+    session.set_chart(crate::explorer::usage::ChartKind::Rings);
     assert_eq!(session.cursor, None);
     assert!(session.move_cursor(usage_chart::Move::Next));
     assert_eq!(
@@ -848,6 +850,7 @@ fn arrow_keys_move_the_cursor_and_the_selection_between_slices_and_rings() -> io
 #[test]
 fn keys_do_nothing_without_a_finished_chart() {
     let mut session = UsageSession::walking(PathBuf::from("/x"));
+    session.set_chart(crate::explorer::usage::ChartKind::Rings);
     assert!(!session.move_cursor(usage_chart::Move::Next));
     assert_eq!(session.cursor, None);
     assert_eq!(session.selected, None);
@@ -859,6 +862,7 @@ fn the_cursor_follows_a_selection_made_elsewhere_and_a_relayout_keeps_it_on_the_
     let scratch = Scratch::new("cursor-follow")?;
     sample(scratch.path())?;
     let mut session = ready(scratch.path())?;
+    session.set_chart(crate::explorer::usage::ChartKind::Rings);
     session.select(&scratch.path().join("b"));
     assert!(session.move_cursor(usage_chart::Move::Next));
     assert_eq!(
@@ -888,16 +892,16 @@ fn selecting_the_other_slice_selects_the_folded_items_in_the_list() -> io::Resul
     assert_eq!(session.selected, None, "no single item is selected");
     assert_eq!(session.selected_segment(), Some(other));
     let rows = session.rows();
-    let marked: Vec<&ShownRow> = rows.iter().filter(|row| session.is_marked(row)).collect();
+    let marked: Vec<&ShownRow> = rows.iter().filter(|row| session.row_folded(row)).collect();
     assert_eq!(marked.len(), 150);
     assert!(marked.iter().all(|row| row.name.starts_with('t')));
     assert!(
         rows.iter()
-            .any(|row| row.name == "big" && !session.is_marked(row))
+            .any(|row| row.name == "big" && !session.row_folded(row))
     );
     // Selecting an ordinary item lets go of the fold.
     session.select(&scratch.path().join("big"));
-    assert!(rows.iter().all(|row| !session.is_marked(row)));
+    assert!(rows.iter().all(|row| !session.row_folded(row)));
     assert_eq!(
         session.selected_segment(),
         session
@@ -925,11 +929,11 @@ fn the_other_slice_of_a_nested_folder_opens_that_folder_in_the_list() -> io::Res
     let rows = session.rows();
     assert!(
         rows.iter()
-            .filter(|row| session.is_marked(row))
+            .filter(|row| session.row_folded(row))
             .all(|row| row.depth == 1 && row.name.starts_with('t'))
     );
     assert_eq!(
-        rows.iter().filter(|row| session.is_marked(row)).count(),
+        rows.iter().filter(|row| session.row_folded(row)).count(),
         150
     );
     Ok(())

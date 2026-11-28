@@ -42,8 +42,11 @@ One package, one library and one binary.
 | `links` | Symbolic links: "Link to" naming, create-then-retry for a free name (never replaces), absolute targets |
 | `archive` | Compress and extract through `bsdtar` (no shell): suffix rules, member and symlink safety checks, temp-then-rename, cancel by killing the child |
 | `du` | The size of one folder: allocated blocks, each `(device, inode)` once, no symlink follow, one filesystem, an incomplete flag, a cancel flag and streamed running totals |
-| `usage` | The disk usage analyzer's model: one walk that measures every folder under a root (the `du` accounting rules, hard links once across the whole analysis), ranks children, finds a folder of the finished analysis for instant drill-down, and subtracts a removed item from its ancestors as an estimate; at most 200 files kept per folder, the rest folded into a bucket |
+| `usage` | The disk usage analyzer's model: one walk that measures every folder under a root (the `du` accounting rules, hard links once across the whole analysis), ranks children, finds a folder of the finished analysis for instant drill-down, and subtracts a removed item from its ancestors as an estimate; at most 200 files kept per folder, the rest folded into a bucket. The walk is a rayon scope over a pool of at most sixteen threads with a pending counter per folder, and the analysis is a 64-byte-per-folder arena with interned names and `NonZeroU32` ids. Also the two adapters the view reads it through: the analysis as a `classify::UsageSource` (files never being nodes) and `usage::tiles::UsageTiles`, the lazy tile graph the treemap lays out |
 | `usage_chart` | The sunburst geometry, pure: rings by depth, angle by share of the parent, thin slices folded into "Other", polar hit testing |
+| `treemap` | The squarified treemap geometry, pure: a layout in unzoomed pixels (at most 96 children per folder, the tail merged into `Others`, name bands, a reverse hit test), the pan/zoom `View` applied at paint, the wheel's decision (zoom toward the pointer, enter, go up) and the region `Transition` the level change is animated with |
+| `classify` | What a folder is and whether its space can be had back, from a curated name list plus shape tests (`target` beside a `Cargo.toml`, `node_modules` beside a `package.json`, a git store by `objects`+`refs`+`HEAD`); kinds and reclaim are inherited top-down, and the tree is read through `UsageSource` |
+| `insights` | "Worth a look" (reclaimable space, a worktree left behind, a code folder untouched for 30 days; never nested, nothing under 64 MiB) and the cleanup finder (every reclaimable folder, grouped by reason), as data over any `UsageSource` |
 | `images`, `kinds` | Which files are images; the file categories used by sort and filter |
 
 ### Explorer modules
@@ -52,7 +55,7 @@ One package, one library and one binary.
 |---|---|
 | State and arrangement | `state`, `entries`, `arrange`, `arrange_menu` |
 | Operations | `actions`, `ops`, `paste`, `clipboard`, `dnd`, `progress` |
-| Disk usage | `usage` (the session on a tab: ranking rows, drill-down reuse, the estimate after a cleanup, menus, the walk), `usage_view` (the chart and the list) |
+| Disk usage | `usage` (the walk and the explorer's handlers: measuring, stop, analyze again, drilling, the estimate after a cleanup, menus), `usage/session` (the session on a tab and the decisions that need no window: plan, rows, marks, the treemap's cache, the wheel's mapping), `usage/list` (rows, status line, menus, confirmation), `usage/marks` (marks by path, volumes from `mountinfo`, the free-space projection), `usage/treemap` (the layout cache and hit test), `usage/treemap_view` (the mosaic, its paint and its pointer), `usage/panel` (selection, Worth a look, Marked), `usage/cleanup` (the Cleanup tab's groups and table), `usage/review` (the review dialog), `usage/rings` (the sunburst), `usage_view` (the subbar, the body per tab and chart, the ranked list) |
 | Chrome | `view`, `toolbar`, `tabstrip`, `tabs`, `panes` (the two tab lists, focus, split layout and F5/Shift+F5 planning), `sidebar`, `table`, `inspector`, `permissions` (the details panel's permission and group editor), `overlay` |
 | Devices and persistence | `devices`, `persist`, `favorites` (the bookmarks watch), `toasts` (timeouts, stack limit, placement) |
 

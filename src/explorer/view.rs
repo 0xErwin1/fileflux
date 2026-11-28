@@ -4181,6 +4181,7 @@ impl Render for Explorer {
         let weak = cx.entity().downgrade();
         let cards = progress::render_cards(&self.progress, Instant::now(), &weak, cx);
         let overlays = overlay::render(self, window, cx);
+        let review = super::usage::review::render(self, cx);
         div()
             .key_context(EXPLORER_CONTEXT)
             .track_focus(&self.shell_focus)
@@ -4468,6 +4469,7 @@ impl Render for Explorer {
             .child(self.render_statusbar(cx))
             .child(self.render_toasts(window, cx))
             .children(overlays)
+            .children(review)
             .children(cards)
             .children(
                 (self.panel_drag.is_some() || self.split_drag.is_some()).then(|| {

@@ -1,33 +1,50 @@
 //! The disk usage view of a tab: the analysis session (what a walk of
 //! [`fileflux::core::usage`] found and how the view stands on it), the
 //! decisions that do not need a window (ranking, drill-down reuse, the
-//! estimate after a cleanup, the menus) and the explorer methods that drive
-//! the walk and the interactions. Drawing is in [`super::usage_view`].
+//! estimate after a cleanup, the menus, the marks, the treemap's cache) and
+//! the explorer methods that drive the walk and the interactions.
 //!
 //! A tab on [`Location::Usage`] holds one [`UsageSession`]. Drilling into a
 //! folder of a finished analysis only changes which folder is shown (the walk
 //! measured every folder below the root), so it is instant; a folder outside
 //! the analysis, or an analysis that is still walking, starts a new walk.
 //! Leaving the view drops the session, which cancels the walk.
+//!
+//! Draws are split by what they draw, all from this module's state: the view
+//! shell and the ranked list in [`super::usage_view`], the Rings chart in
+//! [`rings`], the treemap in [`treemap_view`], the findings panel in
+//! [`panel`], the Cleanup tab in [`cleanup`] and its review dialog in
+//! [`review`]. [`marks`] holds the marked folders and the free-space
+//! projection they feed.
 
-use std::collections::BTreeSet;
+pub(crate) mod cleanup;
+pub(crate) mod list;
+pub(crate) mod marks;
+pub(crate) mod panel;
+pub(crate) mod review;
+pub(crate) mod rings;
+pub(crate) mod session;
+pub(crate) mod treemap;
+pub(crate) mod treemap_view;
+
+pub(crate) use list::*;
+pub(crate) use session::*;
+pub(crate) use treemap::{ChartKind, TabPage, WheelAction};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fileflux::core::Location;
-use fileflux::core::places::{format_bytes, gvfs_root_from_env, volume_usage};
-use fileflux::core::usage::{
-    Item, Partial, PartialRow, Row, UsageEnd, UsageProgress, UsageTree, analyze,
-};
-use fileflux::core::usage_chart::{self, Move, Segment, Target};
-use gpui::{Context, Pixels, Point, ScrollStrategy, Task, UniformListScrollHandle, Window};
+use fileflux::core::places::{gvfs_root_from_env, volume_usage};
+use fileflux::core::usage::{UsageEnd, UsageProgress, analyze};
+use fileflux::core::usage_chart::Move;
+
+use gpui::{Context, Pixels, Point, Task, Window};
 
 use super::actions::MenuOn;
-use super::inspector::du_auto_allowed;
 use super::menu_tree::Shown;
-use super::ops::{MenuCommand, MenuItemSpec, MenuRow};
 use super::state::Transition;
 use super::tabs::Affected;
 use super::view::{Explorer, TabId};
@@ -40,813 +57,6 @@ pub(crate) const MAX_LIST_ROWS: usize = 5_000;
 
 /// The label of the entry-point row.
 pub(crate) const ANALYZE_LABEL: &str = "Analyze Disk Usage";
-
-/// What the session holds of the walk.
-pub(crate) enum Phase {
-    /// Not started: the folder is on a network or phone mount, where a walk
-    /// is slow and may wake the device, so the user is asked first (the
-    /// same decision as the details panel's size, see
-    /// [`needs_confirmation`]).
-    Ask,
-    /// Running: the per-child totals counted so far.
-    Walking(Partial),
-    /// Stopped by the user: what was counted before it stopped.
-    Stopped(Partial),
-    /// Finished.
-    Ready(UsageTree),
-    Failed(String),
-}
-
-/// The pointer over a chart segment.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ChartHover {
-    /// Index into [`UsageSession::segments`].
-    pub(crate) segment: usize,
-    /// The pointer, relative to the chart's top left corner.
-    pub(crate) at: Point<Pixels>,
-}
-
-/// What the volume holding the analysis root reported as free (`statvfs`,
-/// the sidebar meter's source), at the end of the analysis and after the
-/// last cleanup.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct VolumeFree {
-    pub(crate) baseline: Option<u64>,
-    pub(crate) now: Option<u64>,
-}
-
-/// A reading of the volume's free space, from the background executor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FreeReading {
-    /// At the end of the analysis.
-    Before(Option<u64>),
-    /// After a cleanup.
-    Now(Option<u64>),
-}
-
-/// One analysis and the view's state on it.
-pub(crate) struct UsageSession {
-    /// The folder the walk measured.
-    pub(crate) analysis_root: PathBuf,
-    /// The folder whose children are ranked: the root, or a folder of the
-    /// finished analysis the user drilled into.
-    pub(crate) shown: PathBuf,
-    pub(crate) phase: Phase,
-    /// The selected item, shared by the chart and the list.
-    pub(crate) selected: Option<PathBuf>,
-    /// The folders the list shows opened.
-    pub(crate) expanded: BTreeSet<PathBuf>,
-    /// Something changed under the root that the numbers do not reflect and
-    /// that was not a removal (an undo, a paste): analyze again to measure.
-    pub(crate) stale: bool,
-    pub(crate) hover: Option<ChartHover>,
-    /// The chart's segments for the shown folder (empty until finished).
-    pub(crate) segments: Arc<Vec<Segment>>,
-    /// How many rings the chart draws (see [`usage_chart::zoom_rings`]).
-    pub(crate) rings: u32,
-    /// The slice the keyboard is on, an index into `segments`: drawn with a
-    /// focus outline.
-    pub(crate) cursor: Option<usize>,
-    /// The folder whose folded "Other" slice is selected, instead of an item.
-    pub(crate) other: Option<fileflux::core::usage::NodeId>,
-    /// The list rows the selected "Other" slice stands for, as a path and
-    /// whether the row is a folder's bucket of other files.
-    pub(crate) marked: BTreeSet<(PathBuf, bool)>,
-    pub(crate) free: VolumeFree,
-    /// Which free-space reading is the awaited one; an older reading is
-    /// dropped when it arrives.
-    free_ticket: u64,
-    pub(crate) list_scroll: UniformListScrollHandle,
-}
-
-/// What a row is, for its icon and what activating it does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShownKind {
-    Folder,
-    File,
-    /// The files of a folder that are not listed one by one.
-    Other,
-}
-
-/// One row of the list, as drawn.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ShownRow {
-    pub(crate) path: PathBuf,
-    /// The name, lossy.
-    pub(crate) name: String,
-    pub(crate) kind: ShownKind,
-    pub(crate) bytes: u64,
-    /// Entries below a folder, files in the bucket, 0 for a file.
-    pub(crate) items: u64,
-    pub(crate) incomplete: bool,
-    /// Share of the shown folder's total, for the bar (0 to 1).
-    pub(crate) share: f32,
-    /// How deep under the shown folder (expanded children are indented).
-    pub(crate) depth: usize,
-    pub(crate) expandable: bool,
-    pub(crate) expanded: bool,
-    /// The walk has not finished this row: its numbers are still growing.
-    pub(crate) pending: bool,
-}
-
-/// The totals of the shown folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Summary {
-    pub(crate) bytes: u64,
-    pub(crate) items: u64,
-    pub(crate) incomplete: bool,
-}
-
-/// What activating a row (double click, Enter) does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Activation {
-    /// Show the usage of this folder.
-    Drill(PathBuf),
-    /// Open this file as usual.
-    Open(PathBuf),
-    None,
-}
-
-/// What reaching a [`Location::Usage`] does to the tab's session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Plan {
-    /// The walk for this root is already running.
-    Keep,
-    /// The folder is inside the finished analysis: only show it.
-    Reuse,
-    /// Measure it.
-    Walk,
-}
-
-/// Decides what a tab does on reaching `Usage { root }` with its `session`.
-pub(crate) fn plan(session: Option<&UsageSession>, root: &Path) -> Plan {
-    let Some(session) = session else {
-        return Plan::Walk;
-    };
-    match &session.phase {
-        Phase::Ready(tree) if tree.find(root).is_some() => Plan::Reuse,
-        Phase::Walking(_) if session.analysis_root == root => Plan::Keep,
-        _ => Plan::Walk,
-    }
-}
-
-impl UsageSession {
-    /// A session whose walk of `root` has just started.
-    pub(crate) fn walking(root: PathBuf) -> Self {
-        Self {
-            shown: root.clone(),
-            analysis_root: root,
-            phase: Phase::Walking(Partial::default()),
-            selected: None,
-            expanded: BTreeSet::new(),
-            stale: false,
-            hover: None,
-            segments: Arc::new(Vec::new()),
-            rings: usage_chart::RING_DEPTH,
-            cursor: None,
-            other: None,
-            marked: BTreeSet::new(),
-            free: VolumeFree::default(),
-            free_ticket: 0,
-            list_scroll: UniformListScrollHandle::new(),
-        }
-    }
-
-    /// A session that waits for the user's go-ahead before walking `root`.
-    pub(crate) fn asking(root: PathBuf) -> Self {
-        Self {
-            phase: Phase::Ask,
-            ..Self::walking(root)
-        }
-    }
-
-    pub(crate) fn is_asking(&self) -> bool {
-        matches!(self.phase, Phase::Ask)
-    }
-
-    /// Takes the next free-space reading's ticket: any reading asked for
-    /// before it is out of date.
-    pub(crate) fn next_free_ticket(&mut self) -> u64 {
-        self.free_ticket += 1;
-        self.free_ticket
-    }
-
-    /// Stores a reading made for `ticket`; `false` (and nothing stored) when
-    /// a newer one was asked for since.
-    pub(crate) fn accept_free(&mut self, ticket: u64, reading: FreeReading) -> bool {
-        if ticket != self.free_ticket {
-            return false;
-        }
-        match reading {
-            FreeReading::Before(free) => self.set_free_before(free),
-            FreeReading::Now(free) => self.set_free_now(free),
-        }
-        true
-    }
-
-    pub(crate) fn set_free_before(&mut self, free: Option<u64>) {
-        self.free.baseline = free;
-    }
-
-    pub(crate) fn set_free_now(&mut self, free: Option<u64>) {
-        self.free.now = free;
-    }
-
-    /// The streamed totals of the running walk.
-    pub(crate) fn progress(&mut self, partial: Partial) {
-        if matches!(self.phase, Phase::Walking(_)) {
-            self.phase = Phase::Walking(partial);
-        }
-    }
-
-    /// The walk finished: the tree replaces the streamed totals.
-    pub(crate) fn finish(&mut self, tree: UsageTree) {
-        self.phase = Phase::Ready(tree);
-        self.refresh_chart();
-    }
-
-    /// The walk was stopped: the last streamed totals stay.
-    pub(crate) fn stop(&mut self) {
-        if let Phase::Walking(partial) = &self.phase {
-            self.phase = Phase::Stopped(partial.clone());
-        }
-    }
-
-    pub(crate) fn fail(&mut self, message: String) {
-        self.phase = Phase::Failed(message);
-    }
-
-    pub(crate) fn is_walking(&self) -> bool {
-        matches!(self.phase, Phase::Walking(_))
-    }
-
-    /// The finished analysis, when there is one.
-    pub(crate) fn tree(&self) -> Option<&UsageTree> {
-        match &self.phase {
-            Phase::Ready(tree) => Some(tree),
-            _ => None,
-        }
-    }
-
-    /// The totals were adjusted by subtraction after a cleanup.
-    pub(crate) fn is_estimate(&self) -> bool {
-        self.tree().is_some_and(UsageTree::is_estimate)
-    }
-
-    /// Shows the usage of `folder` of the finished analysis.
-    pub(crate) fn show(&mut self, folder: &Path) {
-        self.shown = folder.to_path_buf();
-        self.selected = None;
-        self.drop_other();
-        self.expanded.clear();
-        self.hover = None;
-        self.refresh_chart();
-    }
-
-    pub(crate) fn select(&mut self, path: &Path) {
-        self.selected = Some(path.to_path_buf());
-        self.cursor = None;
-        self.drop_other();
-    }
-
-    fn drop_other(&mut self) {
-        self.other = None;
-        self.marked.clear();
-    }
-
-    /// Selects what the slice `index` stands for, shared with the list: an
-    /// item is the selection; the "Other" slice marks the folded items in
-    /// the list (opening their folder there). The keyboard cursor moves to
-    /// it. `false` for a slice that stands for neither (a streamed row).
-    pub(crate) fn select_segment(&mut self, index: usize) -> bool {
-        let Some(target) = self.segments.get(index).map(|segment| segment.target) else {
-            return false;
-        };
-        match target {
-            Target::Item(item) => {
-                let Some(tree) = self.tree() else {
-                    return false;
-                };
-                let path = item_path(tree, item);
-                self.select(&path);
-            }
-            Target::Other { dir, count, .. } => self.select_other(dir, count),
-            Target::Row(_) => return false,
-        }
-        self.cursor = Some(index);
-        true
-    }
-
-    fn select_other(&mut self, dir: fileflux::core::usage::NodeId, count: u64) {
-        let Some(tree) = self.tree() else {
-            return;
-        };
-        let folder = tree.path_of(dir);
-        let marked: BTreeSet<(PathBuf, bool)> = usage_chart::folded_items(tree, dir, count)
-            .into_iter()
-            .map(|item| (item_path(tree, item), matches!(item, Item::OtherFiles(_))))
-            .collect();
-        // The folded items are rows of their folder: it and every folder
-        // between it and the shown one open, so the rows are in the list.
-        let opened: Vec<PathBuf> = folder
-            .ancestors()
-            .take_while(|path| *path != self.shown && path.starts_with(&self.shown))
-            .map(Path::to_path_buf)
-            .collect();
-        self.selected = None;
-        self.other = Some(dir);
-        self.marked = marked;
-        self.expanded.extend(opened);
-    }
-
-    /// Whether the row is one of the items the selected "Other" slice folds.
-    pub(crate) fn is_marked(&self, row: &ShownRow) -> bool {
-        !self.marked.is_empty()
-            && self
-                .marked
-                .contains(&(row.path.clone(), row.kind == ShownKind::Other))
-    }
-
-    /// Where Enter goes on the selected "Other" slice: into its folder,
-    /// unless that is the one shown.
-    pub(crate) fn other_activation(&self) -> Option<PathBuf> {
-        let tree = self.tree()?;
-        let folder = tree.path_of(self.other?);
-        (folder != self.shown).then_some(folder)
-    }
-
-    /// A key moved the chart cursor: selects the slice it reaches. `false`
-    /// when there is nothing to move on or nowhere to go.
-    pub(crate) fn move_cursor(&mut self, movement: Move) -> bool {
-        if self.tree().is_none() {
-            return false;
-        }
-        let from = self
-            .cursor
-            .filter(|index| *index < self.segments.len())
-            .or_else(|| self.selected_segment());
-        match usage_chart::step(&self.segments, from, movement) {
-            Some(index) => self.select_segment(index),
-            None => false,
-        }
-    }
-
-    /// Scrolls the list to the first row of the selection (the selected item
-    /// or the items the "Other" slice folds).
-    pub(crate) fn reveal_selection(&self) {
-        let rows = self.rows();
-        let first = rows
-            .iter()
-            .position(|row| self.selected.as_ref() == Some(&row.path) || self.is_marked(row));
-        if let Some(index) = first {
-            self.list_scroll
-                .scroll_to_item(index, ScrollStrategy::Center);
-        }
-    }
-
-    /// Zooms the chart by `delta` rings; `false` when it stays as it is.
-    pub(crate) fn zoom_rings(&mut self, delta: i32) -> bool {
-        let rings = usage_chart::zoom_rings(self.rings, delta);
-        if rings == self.rings {
-            return false;
-        }
-        self.rings = rings;
-        self.refresh_chart();
-        true
-    }
-
-    /// Opens or closes a folder row of the list.
-    pub(crate) fn toggle(&mut self, folder: &Path) {
-        if !self.expanded.remove(folder) {
-            self.expanded.insert(folder.to_path_buf());
-        }
-    }
-
-    pub(crate) fn mark_stale(&mut self) {
-        self.stale = true;
-    }
-
-    fn shown_id(&self) -> Option<fileflux::core::usage::NodeId> {
-        let tree = self.tree()?;
-        Some(tree.find(&self.shown).unwrap_or(UsageTree::ROOT))
-    }
-
-    /// Lays the chart out again for the shown folder.
-    pub(crate) fn refresh_chart(&mut self) {
-        self.hover = None;
-        let segments = match (self.tree(), self.shown_id()) {
-            (Some(tree), Some(id)) => usage_chart::layout(tree, id, self.rings),
-            _ => Vec::new(),
-        };
-        self.segments = Arc::new(segments);
-        // The cursor stays on what is selected, wherever it now is drawn.
-        self.cursor = self.selected_segment();
-    }
-
-    /// The totals of the shown folder.
-    pub(crate) fn summary(&self) -> Option<Summary> {
-        match &self.phase {
-            Phase::Ready(tree) => {
-                let id = self.shown_id()?;
-                Some(Summary {
-                    bytes: tree.total(id),
-                    items: tree.item_count(id),
-                    incomplete: tree.is_incomplete(id),
-                })
-            }
-            Phase::Walking(partial) | Phase::Stopped(partial) => Some(Summary {
-                bytes: partial.bytes,
-                items: partial.items,
-                incomplete: partial.incomplete,
-            }),
-            Phase::Ask | Phase::Failed(_) => None,
-        }
-    }
-
-    /// The status line: the total and the item count, and what qualifies it.
-    pub(crate) fn status_text(&self) -> String {
-        let counted = |summary: &Summary| {
-            format!(
-                "{} in {}",
-                format_bytes(summary.bytes),
-                items_label(summary.items)
-            )
-        };
-        match (&self.phase, self.summary()) {
-            (Phase::Failed(message), _) => format!("Could not analyze: {message}"),
-            (Phase::Ask, _) => ASK_NOTICE.to_owned(),
-            (Phase::Walking(_), Some(summary)) => {
-                format!("Measuring\u{2026} {} so far", counted(&summary))
-            }
-            (Phase::Stopped(_), Some(summary)) => {
-                format!("Stopped \u{2014} {} counted so far", counted(&summary))
-            }
-            (Phase::Ready(_), Some(summary)) => {
-                let mut text = counted(&summary);
-                if self.is_estimate() {
-                    text.push_str(" (estimate after cleanup)");
-                    if let Some(tree) = self.tree() {
-                        text.push_str(&free_space_note(tree.removed_bytes(), &self.free));
-                    }
-                }
-                if summary.incomplete {
-                    text.push_str(" \u{b7} some folders could not be read");
-                }
-                if self.stale {
-                    text.push_str(" \u{b7} may have changed since the analysis");
-                }
-                text
-            }
-            _ => String::new(),
-        }
-    }
-
-    /// The footer line of the usage view: the status, and while measuring,
-    /// how many children are done because the final total is not known yet.
-    pub(crate) fn status_line(&self) -> String {
-        let mut text = self.status_text();
-        if self.is_walking() {
-            let rows = self.rows();
-            let done = rows.iter().filter(|row| !row.pending).count();
-            text.push_str(&format!(
-                " \u{b7} {done} of {} children measured",
-                rows.len()
-            ));
-        }
-        text
-    }
-
-    /// The rows of the list, in order: the shown folder's children ranked,
-    /// with the opened folders' children under them.
-    pub(crate) fn rows(&self) -> Vec<ShownRow> {
-        match &self.phase {
-            Phase::Ready(tree) => {
-                let Some(id) = self.shown_id() else {
-                    return Vec::new();
-                };
-                let mut out = Vec::new();
-                flatten(tree, id, tree.total(id), &self.expanded, 0, &mut out);
-                out
-            }
-            Phase::Walking(partial) | Phase::Stopped(partial) => {
-                let walking = matches!(self.phase, Phase::Walking(_));
-                let total = partial.bytes.max(1);
-                let mut rows: Vec<ShownRow> = partial
-                    .ranked()
-                    .iter()
-                    .map(|row| partial_row(&self.shown, row, total, walking))
-                    .collect();
-                if partial.other_files > 0 {
-                    rows.push(ShownRow {
-                        path: self.shown.clone(),
-                        name: format!("{} other files", partial.other_files),
-                        kind: ShownKind::Other,
-                        bytes: partial.other_bytes,
-                        items: partial.other_files,
-                        incomplete: false,
-                        share: share(partial.other_bytes, total),
-                        depth: 0,
-                        expandable: false,
-                        expanded: false,
-                        pending: false,
-                    });
-                    rows.sort_by_key(|row| std::cmp::Reverse(row.bytes));
-                }
-                rows
-            }
-            Phase::Ask | Phase::Failed(_) => Vec::new(),
-        }
-    }
-
-    /// What activating the item at `path` does.
-    pub(crate) fn activation(&self, path: &Path) -> Activation {
-        let Some(tree) = self.tree() else {
-            return Activation::None;
-        };
-        if tree.find(path).is_some() {
-            return if path == self.analysis_root {
-                Activation::None
-            } else {
-                Activation::Drill(path.to_path_buf())
-            };
-        }
-        let is_file = path
-            .parent()
-            .and_then(|parent| tree.find(parent))
-            .is_some_and(|parent| {
-                tree.rows(parent)
-                    .iter()
-                    .any(|row| row.path == path && matches!(row.item, Item::File { .. }))
-            });
-        if is_file {
-            Activation::Open(path.to_path_buf())
-        } else {
-            Activation::None
-        }
-    }
-
-    /// Where Up goes inside the analysis (the parent of the shown folder),
-    /// `None` at its root, where Up is the plain parent folder.
-    pub(crate) fn up_target(&self) -> Option<PathBuf> {
-        if self.shown == self.analysis_root {
-            return None;
-        }
-        self.shown
-            .parent()
-            .filter(|parent| parent.starts_with(&self.analysis_root))
-            .map(Path::to_path_buf)
-    }
-
-    /// Takes the removed `paths` out of the totals (see
-    /// [`UsageTree::remove`]) and returns how many were held. The numbers
-    /// become an estimate: they are the measured sizes, not what the removal
-    /// freed.
-    pub(crate) fn removed(&mut self, paths: &[PathBuf]) -> usize {
-        let Phase::Ready(tree) = &mut self.phase else {
-            return 0;
-        };
-        let subtracted = paths
-            .iter()
-            .filter(|path| tree.remove(path).is_some())
-            .count();
-        if subtracted > 0 {
-            if self
-                .selected
-                .as_ref()
-                .is_some_and(|selected| paths.iter().any(|path| selected.starts_with(path)))
-            {
-                self.selected = None;
-            }
-            self.expanded
-                .retain(|open| !paths.iter().any(|path| open.starts_with(path)));
-            self.drop_other();
-            self.refresh_chart();
-        }
-        subtracted
-    }
-
-    /// The segment of the chart that stands for the selected item.
-    pub(crate) fn selected_segment(&self) -> Option<usize> {
-        let tree = self.tree()?;
-        self.segments
-            .iter()
-            .position(|segment| match (segment.target, &self.selected) {
-                (Target::Item(item), Some(selected)) => item_path(tree, item) == *selected,
-                (Target::Other { dir, .. }, None) => self.other == Some(dir),
-                _ => false,
-            })
-    }
-}
-
-/// The path an item stands for.
-pub(crate) fn item_path(tree: &UsageTree, item: Item) -> PathBuf {
-    match item {
-        Item::Folder(id) | Item::OtherFiles(id) => tree.path_of(id),
-        Item::File { dir, index } => tree
-            .items(dir)
-            .into_iter()
-            .find(|(candidate, _)| *candidate == Item::File { dir, index })
-            .map(|(candidate, bytes)| tree.row(candidate, bytes, 0).path)
-            .unwrap_or_default(),
-    }
-}
-
-/// What the list says in place of numbers while the user is asked.
-const ASK_NOTICE: &str = "Not measured: a network or phone mount can be slow and wake the device";
-
-/// Whether measuring `path` waits for the user's go-ahead: the details
-/// panel's decision for its size (see [`du_auto_allowed`]), so both ask on
-/// the same folders. `confirmed` is the folder the user said to go on with.
-pub(crate) fn needs_confirmation(
-    path: &Path,
-    gvfs_root: Option<&Path>,
-    confirmed: Option<&Path>,
-) -> bool {
-    !du_auto_allowed(path, gvfs_root, confirmed)
-}
-
-/// The tail of the status line after a cleanup: the estimated freed bytes
-/// against what the volume reports free now (and the change since the
-/// analysis). Empty until the volume has answered.
-pub(crate) fn free_space_note(freed: u64, free: &VolumeFree) -> String {
-    let Some(now) = free.now else {
-        return String::new();
-    };
-    let mut note = format!(
-        " \u{b7} {} estimated, {} free on the volume",
-        format_bytes(freed),
-        format_bytes(now)
-    );
-    if let Some(before) = free.baseline {
-        let change = match now.cmp(&before) {
-            std::cmp::Ordering::Greater => format!("{} more", format_bytes(now - before)),
-            std::cmp::Ordering::Equal => "no change".to_owned(),
-            std::cmp::Ordering::Less => format!("{} less", format_bytes(before - now)),
-        };
-        note.push_str(&format!(" ({change} since the analysis)"));
-    }
-    note
-}
-
-fn items_label(count: u64) -> String {
-    if count == 1 {
-        "1 item".to_owned()
-    } else {
-        format!("{count} items")
-    }
-}
-
-fn share(bytes: u64, total: u64) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        (bytes as f64 / total as f64).min(1.0) as f32
-    }
-}
-
-fn partial_row(shown: &Path, row: &PartialRow, total: u64, walking: bool) -> ShownRow {
-    ShownRow {
-        path: shown.join(&row.name),
-        name: row.name.to_string_lossy().into_owned(),
-        kind: if row.is_folder {
-            ShownKind::Folder
-        } else {
-            ShownKind::File
-        },
-        bytes: row.bytes,
-        items: row.items,
-        incomplete: row.incomplete,
-        share: share(row.bytes, total),
-        depth: 0,
-        expandable: false,
-        expanded: false,
-        pending: walking && !row.done,
-    }
-}
-
-fn shown_row(row: Row, depth: usize, expanded: &BTreeSet<PathBuf>) -> ShownRow {
-    let kind = match row.item {
-        Item::Folder(_) => ShownKind::Folder,
-        Item::File { .. } => ShownKind::File,
-        Item::OtherFiles(_) => ShownKind::Other,
-    };
-    ShownRow {
-        name: row.name.to_string_lossy().into_owned(),
-        kind,
-        bytes: row.bytes,
-        items: row.items,
-        incomplete: row.incomplete,
-        share: row.share,
-        depth,
-        expandable: kind == ShownKind::Folder && row.items > 0,
-        expanded: expanded.contains(&row.path),
-        pending: false,
-        path: row.path,
-    }
-}
-
-fn flatten(
-    tree: &UsageTree,
-    dir: fileflux::core::usage::NodeId,
-    share_of: u64,
-    expanded: &BTreeSet<PathBuf>,
-    depth: usize,
-    out: &mut Vec<ShownRow>,
-) {
-    for (item, bytes) in tree.items(dir) {
-        if out.len() >= MAX_LIST_ROWS {
-            return;
-        }
-        let row = shown_row(tree.row(item, bytes, share_of), depth, expanded);
-        let open = row.expandable && row.expanded;
-        out.push(row);
-        if let (true, Item::Folder(child)) = (open, item) {
-            flatten(tree, child, share_of, expanded, depth + 1, out);
-        }
-    }
-}
-
-// --- menus ----------------------------------------------------------------------
-
-/// The menu of a row of the list or a chart segment: the folder or file it
-/// stands for, opened, shown where it lives, copied, trashed or deleted.
-pub(crate) fn usage_menu_rows() -> Vec<MenuRow> {
-    let item = |command, label, shortcut, danger| {
-        MenuRow::Item(MenuItemSpec {
-            shortcut,
-            danger,
-            ..MenuItemSpec::new(command, label)
-        })
-    };
-    vec![
-        item(MenuCommand::Open, "Open", Some("Enter"), false),
-        item(
-            MenuCommand::OpenContainingFolder,
-            "Open containing folder",
-            None,
-            false,
-        ),
-        MenuRow::Separator,
-        item(
-            MenuCommand::CopyPath,
-            "Copy path",
-            Some("Ctrl+Shift+C"),
-            false,
-        ),
-        MenuRow::Separator,
-        item(MenuCommand::MoveToTrash, "Move to Trash", Some("Del"), true),
-        item(
-            MenuCommand::DeletePermanently,
-            "Delete permanently\u{2026}",
-            Some("Shift+Del"),
-            true,
-        ),
-    ]
-}
-
-/// Where "Analyze Disk Usage" is offered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AnalyzeOffer {
-    /// On the empty space of a real folder.
-    pub(crate) folder: bool,
-    /// On the one selected folder.
-    pub(crate) selected_folder: bool,
-}
-
-/// What a menu offers: only a real folder (not the Trash, Recent, search
-/// results or another usage view) has a folder to measure, either itself
-/// (nothing selected) or the one selected folder.
-pub(crate) fn analyze_offer(
-    in_folder: bool,
-    selected: usize,
-    folder_selected: bool,
-) -> AnalyzeOffer {
-    AnalyzeOffer {
-        folder: in_folder && selected == 0,
-        selected_folder: in_folder && selected == 1 && folder_selected,
-    }
-}
-
-/// Adds the row: at the end of the empty-space menu, and before the first
-/// separator of a selected folder's menu (with its open-in rows).
-pub(crate) fn add_analyze_row(rows: &mut Vec<MenuRow>, offer: AnalyzeOffer) {
-    if !offer.folder && !offer.selected_folder {
-        return;
-    }
-    let row = MenuRow::Item(MenuItemSpec::new(
-        MenuCommand::AnalyzeDiskUsage,
-        ANALYZE_LABEL,
-    ));
-    if offer.folder {
-        rows.push(row);
-    } else {
-        let at = rows
-            .iter()
-            .position(|row| matches!(row, MenuRow::Separator))
-            .unwrap_or(rows.len());
-        rows.insert(at, row);
-    }
-}
 
 // --- the explorer ------------------------------------------------------------------
 
@@ -955,22 +165,30 @@ impl Explorer {
             return;
         }
         let ticket = session.next_free_ticket();
-        let read = cx
-            .background_executor()
-            .spawn(async move { volume_usage(&root).map(|usage| usage.free) });
+        let read = cx.background_executor().spawn(async move {
+            let usage = volume_usage(&root);
+            // The volume's identity (mount source and type) is what decides
+            // whether a mark counts, so it is read here, off the UI thread,
+            // together with the free space.
+            let volume = super::usage::marks::volume_of(&root, &super::usage::marks::mounts());
+            (usage, volume)
+        });
         cx.spawn(async move |this, cx| {
-            let free = read.await;
+            let (usage, volume) = read.await;
+            let free = usage.map(|usage| usage.free);
             let reading = if after_cleanup {
                 FreeReading::Now(free)
             } else {
                 FreeReading::Before(free)
             };
             if let Err(error) = this.update(cx, |this, cx| {
-                let stored = this
-                    .tabs
-                    .by_id_mut(id)
-                    .and_then(|tab| tab.usage.as_mut())
-                    .is_some_and(|session| session.accept_free(ticket, reading));
+                let Some(session) = this.tabs.by_id_mut(id).and_then(|tab| tab.usage.as_mut())
+                else {
+                    return;
+                };
+                session.volume_total = usage.map(|usage| usage.total);
+                session.set_volume(volume);
+                let stored = session.accept_free(ticket, reading);
                 if stored {
                     cx.notify();
                 }
@@ -1304,6 +522,314 @@ impl Explorer {
     }
 }
 
+/// The map's own handlers: measuring, the wheel, the hover, the drag and the
+/// press.
+impl Explorer {
+    /// The map measured itself: the layout is computed for that size, and
+    /// again whenever the folder drawn or the size changed (the cache decides).
+    pub(crate) fn usage_map_size(
+        &mut self,
+        size: fileflux::core::treemap::Size,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return false;
+        };
+        let resized = session.set_map_size(size);
+        // Laying the map out here is what puts it on screen: the frame being
+        // measured drew the cache from before this call, whether it was absent
+        // or belonged to another folder.
+        let before = session.layouts();
+        let laid = session.treemap_layout(size).is_some();
+        let rebuilt = laid && (session.layouts() != before || resized);
+        if rebuilt {
+            // A notify from inside the layout pass schedules no frame of its
+            // own, so the repaint is asked for out of band, the way the
+            // running totals are.
+            let id = self.active_id();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                if let Err(error) = this.update(cx, |this, cx| {
+                    if this
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.id == id && tab.usage.is_some())
+                    {
+                        cx.notify();
+                    }
+                }) {
+                    log::debug!("the explorer closed before the map was laid out: {error}");
+                }
+            })
+            .detach();
+        }
+        rebuilt
+    }
+
+    /// One wheel notch over the map: zoom toward the pointer, enter the folder
+    /// that already fills it, or go up a level.
+    pub(crate) fn usage_map_wheel(
+        &mut self,
+        bounds: gpui::Bounds<Pixels>,
+        position: Point<Pixels>,
+        delta: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(size) = self.usage().map(UsageSession::map_size) else {
+            return;
+        };
+        let pointer = (
+            f32::from(position.x - bounds.origin.x),
+            f32::from(position.y - bounds.origin.y),
+        );
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        match session.treemap_wheel(pointer, delta, size) {
+            WheelAction::Redraw => cx.notify(),
+            WheelAction::Enter { path, from } => {
+                self.usage_drill(path, window, cx);
+                if let Some(session) = self.tab_mut().usage.as_mut() {
+                    session.enter_animation(from, size);
+                }
+                self.usage_animate(cx);
+            }
+            WheelAction::Ascend => {
+                let Some(child) = self.usage().map(|session| session.shown.clone()) else {
+                    return;
+                };
+                self.navigate(Transition::Up, window, cx);
+                if let Some(session) = self.tab_mut().usage.as_mut() {
+                    session.ascend_animation(&child, size);
+                }
+                self.usage_animate(cx);
+            }
+        }
+    }
+
+    /// The pointer over the map: hover what is under it, and pan the zoomed
+    /// map while a left press drags it.
+    pub(crate) fn usage_map_hover(
+        &mut self,
+        bounds: gpui::Bounds<Pixels>,
+        position: Option<Point<Pixels>>,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(size) = self.usage().map(UsageSession::map_size) else {
+            return;
+        };
+        let pointer = position.map(|position| {
+            (
+                f32::from(position.x - bounds.origin.x),
+                f32::from(position.y - bounds.origin.y),
+            )
+        });
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        let mut changed = session.hover_map(pointer, size);
+        match (pressed, pointer) {
+            (true, Some(pointer)) => changed |= session.drag_to(pointer, size),
+            (false, _) => session.end_pan(),
+            _ => {}
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// A press on the map: select the tile, enter a folder on a double click,
+    /// open an item's menu on the right press, and start a pan.
+    pub(crate) fn usage_map_press(
+        &mut self,
+        bounds: gpui::Bounds<Pixels>,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pointer = (
+            f32::from(event.position.x - bounds.origin.x),
+            f32::from(event.position.y - bounds.origin.y),
+        );
+        let hit = {
+            let Some(session) = self.tab().usage.as_ref() else {
+                return;
+            };
+            let view = session.view;
+            let Some(cache) = session.treemap.as_ref() else {
+                return;
+            };
+            cache.at(&view, pointer).map(|tile| {
+                let path = cache.graph.path_of(tile);
+                let folder = cache.graph.is_folder(tile);
+                (path, folder)
+            })
+        };
+        let Some((path, _folder)) = hit else {
+            return;
+        };
+        self.entries_focus().focus(window, cx);
+        match event.button {
+            gpui::MouseButton::Right => self.open_usage_menu(event.position, &path, window, cx),
+            gpui::MouseButton::Left => {
+                self.usage_click(path.clone(), event.click_count, window, cx);
+                if let Some(session) = self.tab_mut().usage.as_mut() {
+                    session.begin_pan(pointer);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Up a level: inside a finished analysis, the parent folder's usage; at
+    /// its root, the plain parent folder.
+    pub(crate) fn usage_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Transition::Up, window, cx);
+    }
+
+    /// Redraws the map until the region change it is animating settles.
+    fn usage_animate(&mut self, cx: &mut Context<Self>) {
+        let id = self.active_id();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let running = this.update(cx, |this, cx| {
+                    let session = this.tabs.by_id_mut(id).and_then(|tab| tab.usage.as_mut());
+                    let Some(session) = session else {
+                        return false;
+                    };
+                    match session.anim {
+                        Some(anim) if anim.view(std::time::Instant::now()).is_some() => {
+                            cx.notify();
+                            true
+                        }
+                        Some(_) => {
+                            session.settle_animation();
+                            cx.notify();
+                            false
+                        }
+                        None => false,
+                    }
+                });
+                match running {
+                    Ok(true) => continue,
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Marks a folder for review, or clears the mark.
+    pub(crate) fn usage_set_mark(
+        &mut self,
+        path: &Path,
+        bytes: u64,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        session.set_mark(path, bytes, on);
+        cx.notify();
+    }
+
+    /// Opens the review dialog over the marks.
+    pub(crate) fn usage_open_review(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        if session.marked_summary().count == 0 {
+            return;
+        }
+        session.review = true;
+        cx.notify();
+    }
+
+    /// Closes the review dialog, keeping the marks.
+    pub(crate) fn usage_close_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.tab_mut().usage.as_mut() {
+            session.review = false;
+        }
+        cx.notify();
+    }
+
+    /// The review dialog's default: the marked folders go to the Trash through
+    /// the same job Del uses.
+    pub(crate) fn usage_review_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        let paths = session.marks.paths();
+        session.review = false;
+        self.trash_paths(paths, window, cx);
+        cx.notify();
+    }
+
+    /// The review dialog's "Delete permanently…": the marked folders, through
+    /// the confirmation every permanent deletion asks for.
+    pub(crate) fn usage_review_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        let paths = session.marks.paths();
+        session.review = false;
+        if paths.is_empty() {
+            cx.notify();
+            return;
+        }
+        let names: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+                    .into_owned()
+            })
+            .collect();
+        self.open_dialog(
+            crate::explorer::ops::DialogKind::DeletePermanently,
+            &names,
+            crate::explorer::ops::DialogAction::DeletePermanently(paths),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Switches the view's page.
+    pub(crate) fn usage_set_page(
+        &mut self,
+        page: crate::explorer::usage::TabPage,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.tab_mut().usage.as_mut()
+            && session.set_page(page)
+        {
+            cx.notify();
+        }
+    }
+
+    /// Switches the chart the Usage page draws.
+    pub(crate) fn usage_set_chart(
+        &mut self,
+        chart: crate::explorer::usage::ChartKind,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.tab_mut().usage.as_mut()
+            && session.set_chart(chart)
+        {
+            cx.notify();
+        }
+    }
+}
+
 fn touches_root(affected: &Affected, root: &Path) -> bool {
     match affected {
         Affected::Everything => true,
@@ -1317,3 +843,6 @@ fn touches_root(affected: &Affected, root: &Path) -> bool {
 #[allow(clippy::expect_used, clippy::indexing_slicing)]
 #[path = "usage_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod plan_tests;

@@ -31,11 +31,12 @@ Undo, the dual pane, the Run / Run in Terminal / Open prompt for programs, type/
 
 ## Disk usage analyzer
 
-The analyzer shipped: **Analyze Disk Usage** in the empty-space menu of a folder and in the menu of a selected folder opens a ranked list with a sunburst chart, drill-down, and cleanup through the existing Trash and delete paths (see [Disk usage](user-guide.md#disk-usage)). What remains:
+The analyzer shipped: **Analyze Disk Usage** in the empty-space menu of a folder and in the menu of a selected folder opens a treemap (default) or the sunburst, classified and hatched by kind, with a findings panel, marks and a free-space projection, a Cleanup tab that finds `node_modules`, `target`, build output and caches, and a review dialog that removes the marks through the existing Trash and delete paths (see [Disk usage](user-guide.md#disk-usage)). What remains:
 
 | Item | What is missing |
 |---|---|
 | Very large trees | The whole tree is held in memory (folders in full, 200 files per folder). A multi-million-folder volume needs a bounded or on-disk form |
+| Disk cache | A finished analysis is not kept between sessions: every launch walks the folder again. An on-disk cache was declined for now |
 
 ## Out of scope unless decided otherwise
 

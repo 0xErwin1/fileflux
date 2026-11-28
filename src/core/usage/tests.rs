@@ -397,7 +397,7 @@ fn the_children_of_a_folder_are_the_folders_and_kept_files_without_the_bucket() 
     fs::create_dir(root.join("dir"))?;
     fs::write(root.join("dir/large"), vec![1u8; 200_000])?;
     let tree = run(root)?;
-    let children = tree.children(UsageTree::ROOT);
+    let children = tree.child_items(UsageTree::ROOT);
     assert!(
         !children
             .iter()
@@ -419,7 +419,7 @@ fn the_children_of_a_folder_are_the_folders_and_kept_files_without_the_bucket() 
     let dir = tree
         .find(&root.join("dir"))
         .ok_or_else(|| io::Error::other("dir"))?;
-    let inner = tree.children(dir);
+    let inner = tree.child_items(dir);
     assert_eq!(inner.len(), 1, "the folder keeps its one file");
     assert!(matches!(inner[0], Item::File { .. }));
     Ok(())

@@ -30,7 +30,10 @@
 
 mod arena;
 mod names;
+mod tiles;
 mod walk;
+
+pub use tiles::UsageTiles;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -46,6 +49,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arena::{Arena, Node};
+
+use super::classify;
 
 /// The device a folder is on, from its path and its own (not followed)
 /// metadata. Injectable so the device boundary is testable on one device.
@@ -193,11 +198,6 @@ impl UsageTree {
         self.arena.node(id)
     }
 
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Own block plus everything below `dir`.
     #[must_use]
     pub fn total(&self, dir: NodeId) -> u64 {
@@ -237,6 +237,20 @@ impl UsageTree {
     #[must_use]
     pub fn removed_bytes(&self) -> u64 {
         self.removed_bytes
+    }
+
+    /// The name of `dir` as the disk has it; empty for an id the tree does not
+    /// hold.
+    #[must_use]
+    pub fn name_of(&self, dir: NodeId) -> &OsStr {
+        self.node(dir)
+            .map_or_else(|| OsStr::new(""), |node| self.arena.name(node.name()))
+    }
+
+    /// The folder holding `dir`; `None` for the analysis root.
+    #[must_use]
+    pub fn parent_of(&self, dir: NodeId) -> Option<NodeId> {
+        self.node(dir).and_then(|node| node.parent())
     }
 
     #[must_use]
@@ -305,8 +319,13 @@ impl UsageTree {
 
     /// The subfolders and kept files of `dir`, without the folded bucket, in
     /// the order [`Self::items`] ranks them: largest first, ties by name.
+    ///
+    /// Named `child_items`, not `children`, on purpose: the analysis also
+    /// answers [`classify::UsageSource::children`], which lists the subfolders
+    /// as ids, and two methods of one name on one type would resolve silently
+    /// to the wrong one.
     #[must_use]
-    pub fn children(&self, dir: NodeId) -> Vec<Item> {
+    pub fn child_items(&self, dir: NodeId) -> Vec<Item> {
         self.items(dir)
             .into_iter()
             .map(|(item, _)| item)
@@ -340,7 +359,10 @@ impl UsageTree {
         })
     }
 
-    fn item_name(&self, item: Item) -> &OsStr {
+    /// The name of one item of a folder, as the disk has it; empty for the
+    /// folded bucket, which names no single entry.
+    #[must_use]
+    pub fn item_name(&self, item: Item) -> &OsStr {
         match item {
             Item::Folder(id) => self
                 .node(id)
@@ -461,6 +483,54 @@ impl UsageTree {
         self.estimate = true;
         self.removed_bytes = self.removed_bytes.saturating_add(removed.bytes);
         Some(removed)
+    }
+}
+
+/// The analysis as a [`UsageSource`], so the classification, the findings and
+/// the cleanup finder read a measured tree directly.
+///
+/// An id always names a folder: the analysis reaches a folder's files through
+/// the folder, and nothing that classifies a tree needs a file as a node of
+/// its own. [`Self::children`] therefore lists the subfolders, largest first.
+impl classify::UsageSource for UsageTree {
+    type Id = NodeId;
+
+    fn root(&self) -> Self::Id {
+        Self::ROOT
+    }
+
+    fn name(&self, id: Self::Id) -> &OsStr {
+        self.name_of(id)
+    }
+
+    fn bytes(&self, id: Self::Id) -> u64 {
+        self.total(id)
+    }
+
+    fn is_folder(&self, _id: Self::Id) -> bool {
+        true
+    }
+
+    fn children(&self, id: Self::Id) -> Vec<Self::Id> {
+        let mut children: Vec<NodeId> = self.arena.children(id).collect();
+        children.sort_by(|left, right| {
+            self.total(*right)
+                .cmp(&self.total(*left))
+                .then_with(|| self.name_of(*left).cmp(self.name_of(*right)))
+        });
+        children
+    }
+
+    fn parent(&self, id: Self::Id) -> Option<Self::Id> {
+        self.parent_of(id)
+    }
+
+    fn has_entry(&self, id: Self::Id, name: &str) -> bool {
+        Self::has_entry(self, id, name)
+    }
+
+    fn modified(&self, id: Self::Id) -> Option<SystemTime> {
+        Self::modified(self, id)
     }
 }
 
