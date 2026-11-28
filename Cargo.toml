@@ -23,10 +23,10 @@ gpui-platform = { package = "gpui-pre-platform", version = "=0.3.9", default-fea
 
 # Bolt, the design system shared with DBFlux and ReqFlux, from the same DBFlux
 # rev as the GPUI stack.
-bolt = { git = "https://github.com/0xErwin1/dbflux", rev = "b02c4637e4226b12259d827fa337347bc97a1ab8" }
+bolt = { git = "https://github.com/0xErwin1/dbflux", rev = "7a23516031259db208f041ff9881dc726edb94c8" }
 
 # The GPUI automation bridge (dev-only, behind the `ui-automation` feature).
-gpui-mcp = { git = "https://github.com/0xErwin1/dbflux", rev = "b02c4637e4226b12259d827fa337347bc97a1ab8", default-features = false, features = ["gpui-pre"], optional = true }
+gpui-mcp = { git = "https://github.com/0xErwin1/dbflux", rev = "7a23516031259db208f041ff9881dc726edb94c8", default-features = false, features = ["gpui-pre"], optional = true }
 
 # Only what startup and logging need.
 anyhow = "1.0.104"
@@ -109,12 +109,12 @@ let_underscore_must_use = "warn"
 # editor patches, and gpui-pre-linux 0.3.9 with a Wayland keymap fix (see
 # vendor/*/VENDOR.md there). Taking them by git keeps the app, bolt and
 # gpui-component on one GPUI build without copying them here. The rev is
-# DBFlux's main where Bolt was merged (#1233); move it with DBFlux.
+# DBFlux's main with the file-only clipboard offers (#1444); move it with DBFlux.
 [patch.crates-io]
-gpui-pre = { git = "https://github.com/0xErwin1/dbflux", rev = "b02c4637e4226b12259d827fa337347bc97a1ab8" }
-gpui-base = { git = "https://github.com/0xErwin1/dbflux", rev = "b02c4637e4226b12259d827fa337347bc97a1ab8" }
-gpui-component = { git = "https://github.com/0xErwin1/dbflux", rev = "b02c4637e4226b12259d827fa337347bc97a1ab8" }
-gpui-pre-linux = { git = "https://github.com/0xErwin1/dbflux", rev = "b02c4637e4226b12259d827fa337347bc97a1ab8" }
+gpui-pre = { git = "https://github.com/0xErwin1/dbflux", rev = "7a23516031259db208f041ff9881dc726edb94c8" }
+gpui-base = { git = "https://github.com/0xErwin1/dbflux", rev = "7a23516031259db208f041ff9881dc726edb94c8" }
+gpui-component = { git = "https://github.com/0xErwin1/dbflux", rev = "7a23516031259db208f041ff9881dc726edb94c8" }
+gpui-pre-linux = { git = "https://github.com/0xErwin1/dbflux", rev = "7a23516031259db208f041ff9881dc726edb94c8" }
 
 # Line tables keep backtraces usable at a fraction of the link time and
 # memory that full debug info costs with GPUI in the graph.
