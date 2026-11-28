@@ -69,7 +69,7 @@ pub(super) fn analyze(
         };
         let first_row = walker.publish_top(&top);
         if !top.dirs.is_empty() {
-            walker.walk_children(&top.dirs, first_row)?;
+            walker.walk_children(&top.dirs, first_row);
             if cancel.load(Ordering::Relaxed) {
                 return Ok(UsageEnd::Cancelled);
             }
@@ -112,15 +112,13 @@ struct Walker<'a> {
 
 impl Walker<'_> {
     /// Walks every top-level folder, one task each, on a pool of its own.
-    fn walk_children(&self, dirs: &[(NodeId, PathBuf)], first_row: usize) -> io::Result<()> {
+    /// When the system refuses the threads of that pool, the walk still runs,
+    /// on rayon's global pool.
+    fn walk_children(&self, dirs: &[(NodeId, PathBuf)], first_row: usize) {
         let threads = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .clamp(1, MAX_THREADS);
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .map_err(io::Error::other)?;
-        pool.install(|| {
+        let walk = || {
             rayon::scope(|scope| {
                 for (offset, (id, path)) in dirs.iter().enumerate() {
                     let folder = Arc::new(Folder {
@@ -133,8 +131,14 @@ impl Walker<'_> {
                     scope.spawn(move |scope| self.child(scope, folder, path));
                 }
             });
-        });
-        Ok(())
+        };
+        match ThreadPoolBuilder::new().num_threads(threads).build() {
+            Ok(pool) => pool.install(walk),
+            Err(error) => {
+                log::warn!("disk usage: no thread pool of its own ({error}); using the global one");
+                walk();
+            }
+        }
     }
 
     /// Reads one folder, publishes its totals, spawns its subfolders and lands.

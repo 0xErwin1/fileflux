@@ -691,3 +691,67 @@ fn the_tree_adds_up_what_was_removed_from_it() -> io::Result<()> {
     );
     Ok(())
 }
+
+/// S2.5: hard links whose names all live inside parallel subtrees still give
+/// one root total, and the streamed children still add up to it, every run.
+#[test]
+fn hard_links_only_inside_parallel_subtrees_give_the_same_root_total() -> io::Result<()> {
+    let scratch = Scratch::new("hard-deep")?;
+    let root = scratch.path();
+    for index in 0..8 {
+        fs::create_dir_all(root.join(format!("d{index}/x")))?;
+    }
+    fs::write(root.join("d0/x/shared"), vec![9u8; 400_000])?;
+    for index in 1..8 {
+        fs::hard_link(
+            root.join("d0/x/shared"),
+            root.join(format!("d{index}/x/link")),
+        )?;
+    }
+    let expected = walked(root)?.bytes;
+    for attempt in 0..8 {
+        let tree = run(root)?;
+        assert_eq!(tree.total(UsageTree::ROOT), expected, "attempt {attempt}");
+        let sum = tree
+            .rows(UsageTree::ROOT)
+            .iter()
+            .map(|row| row.bytes)
+            .sum::<u64>()
+            + tree.own_bytes(UsageTree::ROOT);
+        assert_eq!(
+            sum, expected,
+            "attempt {attempt}: the children add up to the root"
+        );
+    }
+    Ok(())
+}
+
+/// S2.5: an unreadable folder deep inside a top-level folder still lets that
+/// folder's streamed row finish, flagged incomplete.
+#[test]
+fn a_deep_unreadable_folder_still_finishes_its_streamed_row() -> io::Result<()> {
+    let scratch = Scratch::new("denied-deep")?;
+    let root = scratch.path();
+    let locked = root.join("top/a/locked");
+    fs::create_dir_all(&locked)?;
+    fs::create_dir_all(root.join("top/b/c"))?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    if fs::read_dir(&locked).is_ok() {
+        // Running as root: nothing is unreadable.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+        return Ok(());
+    }
+    let progress = UsageProgress::default();
+    let end = analyze(root, &AtomicBool::new(false), &progress);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert!(matches!(end?, UsageEnd::Done(_)));
+    let row = progress
+        .snapshot()
+        .rows
+        .into_iter()
+        .find(|row| row.name == "top")
+        .ok_or_else(|| io::Error::other("no streamed row for top"))?;
+    assert!(row.done, "the row finished");
+    assert!(row.incomplete, "the row is flagged incomplete");
+    Ok(())
+}
