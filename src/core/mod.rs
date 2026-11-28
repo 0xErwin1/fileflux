@@ -43,6 +43,7 @@ pub mod terminal;
 pub mod thumbnailers;
 pub mod thumbnails;
 pub mod trash;
+pub mod treemap;
 pub mod usage;
 pub mod usage_chart;
 pub mod watch;
