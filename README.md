@@ -8,6 +8,7 @@ A fast GPUI file manager for Linux, written in Rust. Fileflux is part of the Bol
 - Dual pane (F3): two folders side by side, each with its own tabs, and F5 / Shift+F5 to copy or move to the other pane: [Dual pane](docs/user-guide.md#dual-pane).
 - Sort and filter by type, date, size, name and hidden files: [Sort and filter](docs/user-guide.md#sort-and-filter).
 - Search file names in a folder and all its subfolders, with results streaming in and Escape to stop: [Search in subfolders](docs/user-guide.md#search-in-subfolders).
+- Disk usage: a treemap (or the sunburst behind **Rings**) whose tiles carry the kind of what they hold and the reclaimable hatch, a "Worth a look" panel and a free-space projection for the folders you mark, and a Cleanup tab that finds `node_modules`, `target`, build output and caches: [Disk usage](docs/user-guide.md#disk-usage).
 - Create, rename, copy, cut, paste and drag and drop, with progress, conflict handling and Undo: [File operations](docs/user-guide.md#file-operations).
 - Del moves to the freedesktop Trash; permanent delete always asks first: [Trash](docs/user-guide.md#trash).
 - Favorites are your GTK bookmarks, shared with Nautilus and Thunar: [Favorites](docs/user-guide.md#favorites-and-gtk-bookmarks).

@@ -31,7 +31,7 @@ Undo, the dual pane, the Run / Run in Terminal / Open prompt for programs, type/
 
 ## Disk usage analyzer
 
-The analyzer shipped: **Analyze Disk Usage** in the empty-space menu of a folder and in the menu of a selected folder opens a treemap (default) or the sunburst, classified and hatched by kind, with a findings panel, marks and a free-space projection, a Cleanup tab that finds `node_modules`, `target`, build output and caches, and a review dialog that removes the marks through the existing Trash and delete paths (see [Disk usage](user-guide.md#disk-usage)). What remains:
+The analyzer shipped: **Analyze Disk Usage** in the empty-space menu of a folder, in the menu of a selected folder and in the menu of a sidebar row opens a treemap (default) with the sunburst behind the **Rings** segment, a kind swatch per tile and the reclaimable hatch, a findings panel with marks and the free-space projection, a Cleanup tab that finds `node_modules`, `target`, build output and caches, and a review dialog that removes the marks through the existing Trash and delete paths (see [Disk usage](user-guide.md#disk-usage)). One parallel walk measures the whole tree, so every folder inside the analysis opens instantly. What remains:
 
 | Item | What is missing |
 |---|---|

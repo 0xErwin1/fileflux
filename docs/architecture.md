@@ -41,7 +41,7 @@ One package, one library and one binary.
 | `apps` | "Open with…": `.desktop` discovery and `Exec=` parsing (no shell) |
 | `links` | Symbolic links: "Link to" naming, create-then-retry for a free name (never replaces), absolute targets |
 | `archive` | Compress and extract through `bsdtar` (no shell): suffix rules, member and symlink safety checks, temp-then-rename, cancel by killing the child |
-| `du` | The size of one folder: allocated blocks, each `(device, inode)` once, no symlink follow, one filesystem, an incomplete flag, a cancel flag and streamed running totals |
+| `du` | The size of one folder: allocated blocks, each `(device, inode)` once, no symlink follow, one filesystem, an incomplete flag, a cancel flag and streamed running totals. Its `allocated_bytes` and `hard_link_key` helpers are what the disk usage walk counts with too, so the panel and the analyzer cannot disagree |
 | `usage` | The disk usage analyzer's model: one walk that measures every folder under a root (the `du` accounting rules, hard links once across the whole analysis), ranks children, finds a folder of the finished analysis for instant drill-down, and subtracts a removed item from its ancestors as an estimate; at most 200 files kept per folder, the rest folded into a bucket. The walk is a rayon scope over a pool of at most sixteen threads with a pending counter per folder, and the analysis is a 64-byte-per-folder arena with interned names and `NonZeroU32` ids. Also the two adapters the view reads it through: the analysis as a `classify::UsageSource` (files never being nodes) and `usage::tiles::UsageTiles`, the lazy tile graph the treemap lays out |
 | `usage_chart` | The sunburst geometry, pure: rings by depth, angle by share of the parent, thin slices folded into "Other", polar hit testing |
 | `treemap` | The squarified treemap geometry, pure: a layout in unzoomed pixels (at most 96 children per folder, the tail merged into `Others`, name bands, a reverse hit test), the pan/zoom `View` applied at paint, the wheel's decision (zoom toward the pointer, enter, go up) and the region `Transition` the level change is animated with |
@@ -116,7 +116,9 @@ The GPUI stack follows DBFlux, as ReqFlux does, so all three apps build against 
 
 ## Design
 
-The implemented look follows [`design/file-explorer/01-familiar-grid.html`](../design/file-explorer/01-familiar-grid.html) and [`design/system.md`](../design/system.md): a desk with 8 px gutters (the empty top gutter has no brand text or icon), a 290 px sidebar, opposing 14 px island chamfers, square selection rows with a 2 px tint bar, and Bolt's palette and font roles. The `02` and `03` artboards remain alternatives.
+The implemented look follows [`design/file-explorer/01-familiar-grid.html`](../design/file-explorer/01-familiar-grid.html) and [`design/system.md`](../design/system.md): a desk with 8 px gutters (the empty top gutter has no brand text or icon), a 290 px sidebar, opposing 14 px island chamfers, square selection rows with a 2 px tint bar, and Bolt's palette and font roles. The `02` and `03` artboards remain alternatives. The disk usage view follows [`design/refined-usage/05-treemap-panel.html`](../design/refined-usage/05-treemap-panel.html) and [`06-cleanup-tab.html`](../design/refined-usage/06-cleanup-tab.html), redrawn from captures of the running app at its viewport: the treemap as nested panels with a kind swatch, the findings panel, and the Cleanup tab with its review dialog.
+
+`tests/design_system.rs` keeps the artboards and `design/system.md` in step, so `cargo test` fails on a component, colour or font an artboard uses without documenting it (see [Development](development.md#checks)). A visual change lands with the artboard that shows it.
 
 ## Related
 

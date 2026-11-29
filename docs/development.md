@@ -121,7 +121,7 @@ The hashes in `nix/nightly-info.nix` are placeholders on `main`; the nightly wor
 | `scripts/ui-sandbox.sh` | Isolated `ui-automation` session for the gpui-mcp server (`start [folder]`, `stop`, `status`), described above |
 | `packaging/fileflux.desktop` | The desktop entry the install script uses |
 | `examples/read_dir_bench.rs` | Directory-scan benchmark: `cargo run --release --example read_dir_bench [entries]` (creates and removes its own million-file fixture under the system temp dir) |
-| `design/` | Design reference: `system.md` (tokens and rules, with `system.html`) and `file-explorer/` HTML mockups (`01-familiar-grid` is the implemented look; `02`/`03` are alternatives; `04-refined-shell` shows the refined shell) |
+| `design/` | Design reference: `system.md` (tokens and rules, with `system.html`) and the HTML artboards: `file-explorer/` (`01-familiar-grid` is the implemented look; `02`/`03` are alternatives; `04-refined-shell` shows the refined shell) and `refined-usage/` (`01`-`06` for the disk usage view; `05` is the treemap with its findings panel and `06` the Cleanup tab with the review dialog). Both are checked against `system.md` by `tests/design_system.rs`, described under [Checks](#checks) |
 
 The mockups are static HTML; open them in a browser.
 
