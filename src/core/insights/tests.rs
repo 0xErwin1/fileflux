@@ -43,7 +43,7 @@ fn findings_are_ranked_by_the_space_they_free() {
     let worktree = tree.folder(worktrees, "fix");
     tree.folded(worktree, ".git");
     tree.file(worktree, "main.rs", GIB);
-    tree.set_modified(worktree, days_ago(2));
+    tree.set_modified(worktree, days_ago(45));
 
     let found = worth_a_look(&tree, now(), 10);
     let findings: Vec<Finding> = found.iter().map(|candidate| candidate.finding).collect();
@@ -52,7 +52,7 @@ fn findings_are_ranked_by_the_space_they_free() {
         vec![
             Finding::Reclaimable(Reclaim::NodeModules),
             Finding::StaleExperiment { age_days: 90 },
-            Finding::GitWorktree { age_days: 2 },
+            Finding::GitWorktree { age_days: 45 },
         ]
     );
     assert_eq!(found[0].id, modules);
@@ -275,4 +275,53 @@ fn the_cleanup_finder_keeps_a_group_per_reason_and_each_group_whole() {
         ]
     );
     assert_eq!(groups[1].label(), "Python caches");
+}
+
+/// A worktree of `bytes` with a `target` of `target_bytes` beside its Cargo.toml.
+fn worktree_with_target(tree: &mut FakeTree, bytes: u64, target_bytes: u64) -> (usize, usize) {
+    let worktrees = tree.folder(0, "worktrees");
+    let worktree = tree.folder(worktrees, "fix");
+    tree.folded(worktree, ".git");
+    tree.folded(worktree, "Cargo.toml");
+    tree.file(worktree, "main.rs", bytes);
+    let target = tree.folder(worktree, "target");
+    tree.file(target, "blob", target_bytes);
+    (worktree, target)
+}
+
+#[test]
+fn a_fresh_worktree_is_not_a_finding_and_its_target_surfaces() {
+    let mut tree = FakeTree::new();
+    let (worktree, target) = worktree_with_target(&mut tree, GIB, 2 * GIB);
+    tree.set_modified(worktree, days_ago(2));
+    let found = worth_a_look(&tree, now(), 10);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, target);
+    assert_eq!(found[0].finding, Finding::Reclaimable(Reclaim::CargoTarget));
+}
+
+#[test]
+fn a_worktree_untouched_for_more_than_thirty_days_is_a_finding() {
+    let mut tree = FakeTree::new();
+    let (worktree, _) = worktree_with_target(&mut tree, GIB, 2 * GIB);
+    tree.set_modified(worktree, days_ago(31));
+    let found = worth_a_look(&tree, now(), 10);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, worktree);
+    assert_eq!(found[0].finding, Finding::GitWorktree { age_days: 31 });
+    // Exactly thirty days is still the stale rule's boundary: not yet.
+    tree.set_modified(worktree, days_ago(30));
+    assert_eq!(
+        worth_a_look(&tree, now(), 10)[0].finding,
+        Finding::Reclaimable(Reclaim::CargoTarget)
+    );
+}
+
+#[test]
+fn a_worktree_of_unknown_age_is_not_zero_days_idle() {
+    let mut tree = FakeTree::new();
+    let (_, target) = worktree_with_target(&mut tree, GIB, 2 * GIB);
+    let found = worth_a_look(&tree, now(), 10);
+    assert_eq!(found.len(), 1, "no worktree line for an unknown age");
+    assert_eq!(found[0].id, target);
 }

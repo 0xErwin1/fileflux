@@ -81,7 +81,7 @@ fn a_file_takes_its_kind_from_the_file_categories() {
 }
 
 #[test]
-fn a_files_kind_comes_from_its_name_not_from_its_folder() {
+fn a_files_category_wins_over_its_folder() {
     let mut tree = FakeTree::new();
     let cache = tree.folder(0, ".cache");
     let picture = tree.file(cache, "screenshot.png", 4096);
@@ -90,8 +90,54 @@ fn a_files_kind_comes_from_its_name_not_from_its_folder() {
     assert_eq!(
         kind_below(&tree, picture, Kind::Cache),
         Kind::Media,
-        "a file never inherits"
+        "a category beats the inherited kind"
     );
+}
+
+#[test]
+fn a_file_without_a_category_inherits_its_folders_kind() {
+    let mut tree = FakeTree::new();
+    let target = tree.folder(0, "target");
+    tree.file(0, "Cargo.toml", 10);
+    let deps = tree.folder(target, "deps");
+    let rlib = tree.file(deps, "libfoo.rlib", 4096);
+    let rmeta = tree.file(deps, "libfoo.rmeta", 4096);
+    let source = tree.file(deps, "foo.rs", 10);
+    assert_eq!(kind(&tree, rlib), Kind::Build);
+    assert_eq!(kind(&tree, rmeta), Kind::Build);
+    assert_eq!(kind(&tree, source), Kind::Code, "a category still wins");
+    assert_eq!(kind_below(&tree, rlib, Kind::Cache), Kind::Cache);
+    assert_eq!(kind_of_file(OsStr::new("a.o"), Kind::Build), Kind::Build);
+    assert_eq!(kind_of_file_name(OsStr::new("a.o")), Kind::Other);
+    let loose = tree.file(0, "libfoo.rlib", 1);
+    assert_eq!(
+        kind(&tree, loose),
+        Kind::Other,
+        "the analysed root is nothing"
+    );
+}
+
+#[test]
+fn a_name_only_rule_does_not_override_inherited_build_output() {
+    let mut tree = FakeTree::new();
+    let target = tree.folder(0, "target");
+    tree.file(0, "Cargo.toml", 10);
+    let deps = tree.folder(target, "deps");
+    assert_eq!(kind(&tree, deps), Kind::Build, "no mix.exs beside it");
+    assert_eq!(kind_below(&tree, deps, Kind::Build), Kind::Build);
+    // Reclaim rules are unchanged: still not reclaimable by itself, but
+    // inherited from the target.
+    assert_eq!(reclaim(&tree, deps), Some(Reclaim::CargoTarget));
+    // Beside a mix.exs `deps` is the Elixir dependencies folder, as before.
+    let mut elixir = FakeTree::new();
+    elixir.file(0, "mix.exs", 10);
+    let deps = elixir.folder(0, "deps");
+    assert_eq!(kind(&elixir, deps), Kind::Toolchain);
+    assert_eq!(reclaim(&elixir, deps), Some(Reclaim::ElixirBuild));
+    // Outside build output the name still decides.
+    let mut plain = FakeTree::new();
+    let deps = plain.folder(0, "deps");
+    assert_eq!(kind(&plain, deps), Kind::Toolchain);
 }
 
 #[test]

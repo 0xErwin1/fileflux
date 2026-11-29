@@ -249,7 +249,7 @@ impl UsageTiles {
                     (
                         name.to_owned(),
                         None,
-                        classify::kind_of_file_name(name),
+                        classify::kind_of_file(name, kind),
                         reclaim,
                         0,
                         false,
@@ -390,6 +390,28 @@ mod tests {
             Some(Reclaim::CargoTarget),
             "reclaimable space is inherited, so everything under a target is hatched"
         );
+    }
+
+    #[test]
+    fn a_build_output_file_and_its_deps_folder_are_build_not_other_or_toolchain() {
+        use crate::core::classify::Kind;
+        let scratch = Scratch::new("tiles-cargo-kind").expect("scratch");
+        let root = scratch.path();
+        let deps = root.join("proj/target/debug/deps");
+        fs::create_dir_all(&deps).expect("deps");
+        fs::write(root.join("proj/Cargo.toml"), b"[package]").expect("manifest");
+        fs::write(deps.join("libfoo.rlib"), vec![1u8; 100_000]).expect("rlib");
+        fs::write(deps.join("libfoo.rmeta"), vec![1u8; 90_000]).expect("rmeta");
+        let (_tree, tiles) = tiles(root);
+        let mut at = child_named(&tiles, tiles.root(), "proj");
+        for name in ["target", "debug", "deps"] {
+            at = child_named(&tiles, at, name);
+            assert_eq!(tiles.kind(at), Kind::Build, "{name}");
+        }
+        for name in ["libfoo.rlib", "libfoo.rmeta"] {
+            let file = child_named(&tiles, at, name);
+            assert_eq!(tiles.kind(file), Kind::Build, "{name}");
+        }
     }
 
     #[test]

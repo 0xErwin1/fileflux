@@ -5,7 +5,7 @@
 //! read off a tile at a glance. Both answers come from names, plus one cheap
 //! shape test: [`Kind`] matches a curated list of known folder names, a file
 //! takes its kind from the categories [`super::kinds`] already decides from
-//! its extension, and [`Reclaim`] adds the sibling check where a name alone
+//! its extension (or, with none, from its folder), and [`Reclaim`] adds the sibling check where a name alone
 //! is too common to trust — `target` is a build directory only beside a
 //! `Cargo.toml`, `node_modules` only beside a `package.json`.
 //!
@@ -236,19 +236,35 @@ pub fn kind_of_folder_name(name: &OsStr) -> Option<Kind> {
     names::rules(&lower).kind
 }
 
-/// The kind of a file, from the categories [`super::kinds`] decides from its
-/// name. A file never inherits the kind of the folder holding it.
+/// The kind a file's own extension announces, `None` when its name belongs to
+/// no category.
+#[must_use]
+pub fn category_kind_of_file_name(name: &OsStr) -> Option<Kind> {
+    match FileCategory::of_name(name, false) {
+        FileCategory::Images | FileCategory::Videos | FileCategory::Audio => Some(Kind::Media),
+        FileCategory::Documents => Some(Kind::Documents),
+        FileCategory::Archives => Some(Kind::Archives),
+        FileCategory::Code => Some(Kind::Code),
+        // `of_name(…, false)` never says `Folders`, and what it cannot place
+        // is not its own.
+        FileCategory::Folders | FileCategory::Other => None,
+    }
+}
+
+/// The kind of a file on its name alone: its category, or [`Kind::Other`]
+/// when it has none. Use [`kind_of_file`] where the folder holding it is
+/// known.
 #[must_use]
 pub fn kind_of_file_name(name: &OsStr) -> Kind {
-    match FileCategory::of_name(name, false) {
-        FileCategory::Images | FileCategory::Videos | FileCategory::Audio => Kind::Media,
-        FileCategory::Documents => Kind::Documents,
-        FileCategory::Archives => Kind::Archives,
-        FileCategory::Code => Kind::Code,
-        // `of_name(…, false)` never says `Folders`, and what it cannot place
-        // is its own.
-        FileCategory::Folders | FileCategory::Other => Kind::Other,
-    }
+    category_kind_of_file_name(name).unwrap_or(Kind::Other)
+}
+
+/// The kind of a file inside a folder of kind `parent`: its category when its
+/// name has one, otherwise the folder's own kind, so the `.rlib` and `.o`
+/// files of a `target` are build output and not "other".
+#[must_use]
+pub fn kind_of_file(name: &OsStr, parent: Kind) -> Kind {
+    category_kind_of_file_name(name).unwrap_or(parent)
 }
 
 /// The kind of `id` when the kind of the folder holding it is already known:
@@ -257,10 +273,16 @@ pub fn kind_of_file_name(name: &OsStr) -> Kind {
 #[must_use]
 pub fn kind_below<S: UsageSource>(src: &S, id: S::Id, parent: Kind) -> Kind {
     if !src.is_folder(id) {
-        return kind_of_file_name(src.name(id));
+        return kind_of_file(src.name(id), parent);
     }
     if let Some(kind) = own_folder_kind(src, id) {
-        return kind;
+        // Inside build output or a cache, a name alone (`deps`) does not
+        // make a folder a toolchain: only a shape-confirmed reclaim rule, or
+        // a name that is itself build output or cache, keeps its own kind.
+        let inherits = matches!(parent, Kind::Build | Kind::Cache)
+            && !matches!(kind, Kind::Build | Kind::Cache | Kind::Git)
+            && own_reclaim(src, id).is_none();
+        return if inherits { parent } else { kind };
     }
     // The analysed root answers to nothing above it, so it does not guess.
     if src.parent(id).is_none() {

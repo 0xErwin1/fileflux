@@ -2,7 +2,7 @@
 //!
 //! The list answers "what could go" with three kinds of finding, each one a
 //! folder a person can judge in a second: space that can be had back
-//! ([`Reclaim`]), a git worktree left behind, and an experiment nobody has
+//! ([`Reclaim`]), a git worktree left behind for a month, and an experiment nobody has
 //! written to in a month. Findings never nest, so their space is space that
 //! really exists once, and anything smaller than [`MIN_BYTES`] is not worth
 //! a line.
@@ -40,8 +40,8 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 pub enum Finding {
     /// Its space can be had back, for this reason.
     Reclaimable(Reclaim),
-    /// A checkout whose `.git` is a file: a linked worktree or a submodule,
-    /// `age_days` since anything in it changed.
+    /// A checkout whose `.git` is a file (a linked worktree or a submodule)
+    /// untouched for [`STALE_DAYS`]: `age_days` since anything in it changed.
     GitWorktree { age_days: u64 },
     /// A folder of a code collection nobody has written to for
     /// [`STALE_DAYS`]: an experiment that stayed, `age_days` old.
@@ -197,13 +197,16 @@ fn visit<S: UsageSource>(
         return;
     }
     let kind = kind_below(src, id, parent.kind);
-    if is_worktree(src, id) {
+    // A worktree is only a finding once nobody has touched it for
+    // `STALE_DAYS`; a live one is judged by what it holds, so its `target`
+    // surfaces as reclaimable. An unknown age is not stale.
+    if is_worktree(src, id)
+        && let Some(age) = stale_days(src, id, now)
+    {
         found.push(Candidate {
             id,
             bytes,
-            finding: Finding::GitWorktree {
-                age_days: age_days(src, id, now),
-            },
+            finding: Finding::GitWorktree { age_days: age },
         });
         return;
     }
@@ -227,13 +230,6 @@ fn visit<S: UsageSource>(
     for child in src.children(id) {
         visit(src, child, below, now, found);
     }
-}
-
-/// How long ago anything in the subtree changed, in days; 0 when unknown.
-fn age_days<S: UsageSource>(src: &S, id: S::Id, now: SystemTime) -> u64 {
-    src.modified(id)
-        .and_then(|newest| now.duration_since(newest).ok())
-        .map_or(0, |age| age.as_secs() / DAY_SECS)
 }
 
 /// The age of a folder untouched for longer than [`STALE_DAYS`], in days.
