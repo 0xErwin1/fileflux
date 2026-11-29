@@ -1,6 +1,6 @@
 {
-  "title": "Refined shell: the app's six disk-usage and explorer states",
-  "brief": "Each artboard is a state of the running app at its 1398x875 viewport, drawn from design/system.md: the desk, 290px sidebar, 50px toolbar, 44px subbar, 300px details panel and 38px status bar are measured from the app; the disk usage bodies (Rings, Treemap, findings panel, Cleanup tab, review dialog) use the app's own layouts. Nothing in an artboard is invented: every element carries data-component naming an entry in design/system.md, and the treemap is a specified composition of the panel surface, the 1px line, the control cuts and the 8px kind swatch.",
+  "title": "Refined shell: the app's seven disk-usage and explorer states",
+  "brief": "Each artboard is a state of the running app at its 1398x875 viewport, drawn from design/system.md: the desk, 290px sidebar, 50px toolbar, 44px subbar, 300px details panel and 38px status bar are measured from the app; the disk usage bodies (Rings, Treemap, findings panel, Cleanup tab, review dialog) use the app's own layouts. Nothing in an artboard is invented: every element carries data-component naming an entry in design/system.md, and the treemap is a specified pattern of flat quads filled by kind (the documented kind ladder, lighter with depth) and separated by 1px of --background, drawn on a home-sized tree (880 GB, thousands of folders, six levels).",
   "feature": "odd/tasks/usage-treemap.md",
   "artboards": [
     {
@@ -33,8 +33,8 @@
     },
     {
       "file": "05-treemap-panel.html",
-      "title": "Disk usage: treemap and findings",
-      "tradeoff": "Nested panels answer what is big at a glance and the findings panel answers what can go safely; kind is a swatch, so a tile never reads as a colour code, and sizes left the map for the panel",
+      "title": "Disk usage: treemap on a home-sized tree and findings",
+      "tradeoff": "Flat tiles filled by kind answer what is big and what it is at a glance, and the hatch says what can go; a strip and a name band exist only on the top level and deeper names are chained labels where they fit, so small folders are colour texture, not empty boxes",
       "width": 1398,
       "height": 875
     },
@@ -42,6 +42,13 @@
       "file": "06-cleanup-tab.html",
       "title": "Disk usage: Cleanup and the review dialog",
       "tradeoff": "One group checkbox marks a whole kind two clicks from the review; the review lists exactly what it will remove and the projection is the only estimate on screen",
+      "width": 1398,
+      "height": 875
+    },
+    {
+      "file": "07-treemap-measuring.html",
+      "title": "Disk usage: the treemap while the walk measures",
+      "tradeoff": "The folders counted so far appear as top-level tiles and grow as they finish, so the map is useful before the walk ends; the folders not touched yet are counted in the text, never drawn, and the cost is that every tile still moves until the last row arrives",
       "width": 1398,
       "height": 875
     }

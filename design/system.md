@@ -15,7 +15,7 @@ first, as a composition of documented tokens and components, or it stays an open
 decision in `odd/tasks/usage-treemap.md`.
 
 Every element of an artboard carries `data-component="<name>"`, naming an entry of this
-file, so the six artboards can be checked against the library mechanically.
+file, so the artboards can be checked against the library mechanically.
 
 ## Sources
 
@@ -116,25 +116,33 @@ slice from the same formula.
 | `--ring-branch-2` | `#4586E8` | hue `.600`, lightness `.59` |
 | `--ring-branch-3` | `#2572E4` | hue `.600`, lightness `.52` |
 
-Kind swatch ladder: the Treemap pattern mixes a kind's semantic colour over
-`--panel` at 24 / 34 / 46 % by depth (`src/explorer/usage/treemap_view.rs:81-88,
-512-536`); `--kind-none` mixes `--line-2` over `--raised` instead and carries no
-hue. Step 1 is 24 %, step 2 is 34 %, step 3 is 46 %. `design/refined-usage/05`
-draws these rows.
+Kind fill ladder: a tile of the Treemap pattern is filled with its kind's semantic
+colour mixed over `--panel` at 24 / 34 / 46 % — step 1, 2, 3 by depth, lighter as the
+tile goes deeper (`src/explorer/usage/treemap_view.rs`). `--kind-none` mixes `--line-2`
+over `--raised` at the same shares instead and carries no hue; it also fills Others.
+Every step is the rounded 8-bit result of the formula; `design/refined-usage/05` and
+`07` read these rows, and the legend and the Selection block's 8 px swatch use step 2.
 
 | Token | Value | Derivation |
 |---|---|---|
 | `--kind-info-1` | `#27344C` | Code/Documents at step 1 |
 | `--kind-info-2` | `#304363` | Code/Documents at step 2 |
+| `--kind-info-3` | `#3B5580` | Code/Documents at step 3 |
 | `--kind-warning-1` | `#493A1D` | Cache/Build/Archives at step 1 |
 | `--kind-warning-2` | `#614C21` | Cache/Build/Archives at step 2 |
 | `--kind-warning-3` | `#7E6126` | Cache/Build/Archives at step 3 |
 | `--kind-success-1` | `#2A4135` | Toolchain at step 1 |
-| `--kind-success-3` | `#416F54` | Toolchain at step 3 (`design/refined-usage/05` draws a `node_modules` tile three levels deep) |
+| `--kind-success-2` | `#345643` | Toolchain at step 2 |
+| `--kind-success-3` | `#416F54` | Toolchain at step 3 |
 | `--kind-muted-1` | `#2E2C32` | Git/Synced at step 1 |
+| `--kind-muted-2` | `#3B3840` | Git/Synced at step 2 |
+| `--kind-muted-3` | `#4A474F` | Git/Synced at step 3 |
 | `--kind-danger-1` | `#492525` | Media at step 1 |
-| `--kind-danger-2` | `#612E2C` | Media at step 2 |
+| `--kind-danger-2` | `#612E2C` | Media at step 2 (the formula gives `#612E2D`; this file keeps the value the app's f32 mix produced) |
+| `--kind-danger-3` | `#7E3936` | Media at step 3 |
 | `--kind-none-1` | `#211E25` | `--line-2` over `--raised` at step 1 |
+| `--kind-none-2` | `#242129` | `--line-2` over `--raised` at step 2 |
+| `--kind-none-3` | `#27242C` | `--line-2` over `--raised` at step 3 |
 
 ### Typography
 
@@ -484,40 +492,78 @@ o'clock and run clockwise; the selected slice is 15 % lighter. List: 40 px heade
 6 px `--line` bar with a `--info` fill, numbers mono 12 right-aligned, selected row
 `--selected-row` + 2 px bar, 14 px chevron and 14 px folder glyph, folder name 13 px.
 
-### Treemap — derived, `src/explorer/usage/treemap_view.rs:42-69, 405-575`
+### Treemap — derived, `src/explorer/usage/treemap_view.rs`, `treemap.rs`
 
-Bolt has no treemap. The composition, in the app's own surfaces:
+Bolt has no treemap, and a treemap is not a stack of panels: on a real home (880 GB,
+13 M items) a frame, a band and a gutter at every level ate the space, leaves turned into
+empty boxes and a kind shown as an 8 px swatch left the map grey on grey
+(`odd/tasks/usage-treemap.md` S9). The pattern is flat tiles filled by kind, after
+disktree's map but built from this file's tokens only.
 
 - **Ground.** The map column is `--background` with 14 px padding; a 24 px header row
   (the folder's name 10.5 / 800 uppercase `--muted`, then the mono path, size and item
-  count, and an inline `Up a level`) and an 18 px legend row sit above and below it
-  (`treemap_view.rs:42-45, 352-380`).
-- **Tile.** Every tile is a `--panel` surface with a 1 px `--line` hairline, cut 6 for
-  the top level and 4 deeper (the two documented control cuts). The layout insets every
-  child **5 px per side** (`padding` and `padding_outer`,
-  `src/explorer/usage/treemap.rs:129-140`), and each tile then paints a **3 px
-  `--background` gutter outward** from its own rectangle
-  (`src/explorer/usage/treemap_view.rs:59, 592-600, 640-643`). Two siblings' surfaces
-  therefore stand **4 px apart** (5 + 5 − 3 − 3) over the parent's panel, a child sits
-  2 px inside its parent's edge, and the map's own edge keeps 2 px. No tile is a bare
-  coloured rectangle.
-- **Kind swatch, not a fill.** The kind is an **8 px swatch** at the start of the
-  tile's 22 px header row, followed by the name (13 / 600 `--strong`) and its size
-  (mono 12, right); a deeper tile keeps a 16 px mono 12 row with the same swatch
-  (`treemap_view.rs:47-50`). The swatch is the semantic colour mixed over `--panel`
-  at 24 / 34 / 46 % by depth (`treemap_view.rs:66`, `474-500`) — the same value the
-  findings panel and the legend use — and the body stays `--panel`. `--kind-none`
-  uses `--raised`/`--line-2` and carries no hue.
-- **Reclaimable hatch.** Diagonal 1 px `--strong` at 10 %, 7 px step, painted over the
-  body (`treemap_view.rs:57-64, 528-575`). Independent of kind; the legend names it.
-- **Selection and focus.** Selection is the `--selected-item` wash (tint at 12 %)
-  plus a 2 px `--tint` inset edge; the keyboard cursor a 1.5 px ring 3 px inside; hover `--hover`. Three
-  different visuals (`treemap_view.rs:56-60`).
+  count, and an inline `Up a level`) and an 18 px legend row sit above and below it. The
+  map itself is `--background`, and that ground is also the line between tiles.
+- **Quads only (performance).** The app paints thousands of tiles per frame, so the
+  pattern must be paintable with **filled quads plus at most one path per hatched
+  tile**: no frame, hairline, chamfer, clip, shadow, rounding, inset or per-level
+  padding on a tile; no text for a tile that cannot show it. A tile that has drawn
+  children paints nothing under them (only the top level paints its strip and band
+  zone), so no pixel is painted twice except by the hatch, the selection and the labels.
+- **Fill by kind.** A tile is its kind's fill from the Kind fill ladder: step 1 for the
+  top level, 2 for its children, 3 from the third level down. A tile of no kind (and
+  Others) uses `--kind-none`. Kinds read at a glance because the whole tile is the
+  colour, never an 8 px swatch; the 8 px swatch survives only in the legend and the
+  Selection block.
+- **Separation.** Siblings are told apart by **1 px of `--background`**: each tile's
+  layout rect is snapped to whole pixels and painted 1 px short on its right and
+  bottom. There is no gutter, padding or cut anywhere else.
+- **Top level only: strip and band.** A top-level tile carries a **2 px strip** on its
+  top edge in the kind's semantic colour (`--info`, `--warning`, `--success`, `--muted`,
+  `--danger`; `--line-2` for no kind and Others) and, under it, a **20 px name band**:
+  the name left (13 / 600 `--strong`, ellipsis) and the size right (mono 12 `--muted`,
+  dropped under 110 px). The band exists only when the tile is at least 44 px wide and
+  tall enough for it plus one 3 px child (`treemap.rs` header rule); children are laid
+  out below its 22 px. No deeper level has a strip or a band.
+- **Deeper levels: chained labels.** A deeper tile is labelled at its top-left, 5 px in
+  and 3 px down: the name (Archivo 12 / 500 `--strong`) and the size (mono 11
+  `--foreground`, 8 px after the name), on one 14 px line. A tile's biggest child sits
+  in the same corner, so when both are labelled the child's label is the **next line**
+  (14 px lower), and the chain continues (`personal 214 GB` / `Rust 172 GB` /
+  `dbflux-worktree` / `main`). A label is drawn only if it fits inside its tile and
+  inside its biggest child; the size is dropped before the name; a label that would land
+  on one already placed (ancestors first) is not drawn. A tile too small for text is
+  colour texture, never an empty box with a label-less frame. The size is
+  `--foreground`, not `--muted`: `--muted` measures 1.7 : 1 on the step-3 warning and
+  success fills (2.2 : 1 on info 3) against 3.3–4.3 : 1 for `--foreground`.
+- **Down to a minimum tile, not a fixed depth.** A folder is laid out as far as its
+  area allows: it opens while the area left for its children is at least 6 × 6 px.
+  Children thinner than **3 px**, and the tail past 96 children, fold into one
+  **Others** tile (S2.1, `select_nth_unstable_by`); the bytes of a folder not listed
+  below it are Others as well. A tile either has drawn children or is a filled leaf.
+- **Others.** The neutral `--kind-none` fill at its depth, no tint, no ring, no strip
+  colour of its own, and the label `Others` (with its size) only if it fits. It is never
+  drawn as selected: Others has no selection state.
+- **Reclaimable hatch.** Diagonal 1 px `--hatch-line` lines, 7 px step, painted **over
+  the fill** of the topmost reclaimable tile — the whole tile, its children included —
+  and under the labels. Independent of kind; the legend names it. One path per hatched
+  tile.
+- **Selection, hover and focus.** Selection is the `--selected-item` wash (tint at 12 %)
+  plus a 2 px `--tint` inset edge over the tile's rect; the keyboard cursor a 1.5 px
+  `--tint` ring just inside it; hover a `--hover` wash over the deepest tile under the
+  pointer. Three different visuals; none of them is a fill colour of a kind.
+- **Home-sized sample.** `design/refined-usage/05-treemap-panel.html` lays out a tree
+  modelled on a developer home, 880 GB and several thousand folders over 6 levels
+  (`dev` with Rust projects and their `target`s, `.local/share` with containers,
+  flatpak and Steam, `.cache`, `.cargo`, `.rustup`, media), in JavaScript from the
+  container size (squarify, as `treemap.rs`), so the same rules can be judged at the
+  scale of the real map and at any window size.
 - **Measuring state.** Until the walk ends there is no tree, so the map draws what
   is counted so far instead of waiting: **one level** of tiles from the streamed
   rows (`Partial::ranked`, `src/core/usage.rs:538-575`), in the finished map's own
-  geometry — the same 22 px band, 8 px kind swatch, control cut and 3 px gutter — but
-  with no children and no hatch, because nothing below or inside a row is known yet
+  rules — the 2 px strip and 20 px name band, the step-1 kind fill and the 1 px
+  `--background` line — but with no children and no hatch, because nothing below or
+  inside a row is known yet (`design/refined-usage/07-treemap-measuring.html`)
   (`treemap.rs` `PartialMap`, `session.rs` `partial_layout`). A grown row takes a
   bigger tile; a row with no measured bytes yet gets no tile, so the folders the walk
   has not touched are counted in the text and never drawn. The tile tail folds into
@@ -528,8 +574,11 @@ Bolt has no treemap. The composition, in the app's own surfaces:
   finished over the children found, with `N of N measured` in mono 12 `--muted`
   beside it (rule 10: the number never sits on the bar)
   (`treemap_view.rs` `measuring`, `session.rs` `children_measured`). The footer's
-  status line ends with the same count. The map header says the totals counted
-  **so far** while they are still growing.
+  status line ends with the same count (`Measuring… 404 GB in 6.1 M items so far ·
+  105 of 160 children measured`). The map header says the totals counted **so far**
+  while they are still growing, the subbar's `Analyze again` is Bolt's `Stop` button,
+  and the panel has no Selection block (there is no tree to select from): `Worth a
+  look` says `Measuring…`, and `Review…` is disabled.
 
 ### Findings panel — `src/explorer/usage/panel.rs:45-520`
 
@@ -604,8 +653,9 @@ section headings 11 px uppercase `--muted`, 1 px separators. Disabled rows at 45
    widget. The explorer's `DataTable` borrows the grid header metrics.
 10. Numbers never sit on a bar or an icon: a bar has its own column, the number its own
     right-aligned column.
-11. A surface that is not an island still has a hairline and a documented cut; a tile, a
-    card and a menu are never a bare fill.
+11. A surface that is not an island still has a hairline and a documented cut; a card and
+    a menu are never a bare fill. The one exception is a treemap tile, which is a flat
+    quad of its kind fill separated by 1 px of `--background` (Treemap pattern).
 
 ## Not in Bolt
 
@@ -619,7 +669,7 @@ option cells). Everything else on a screen is a listed component.
 
 ## Artboard component names
 
-Every `data-component` value used by `design/refined-usage/01-06`, and the entry it
+Every `data-component` value used by `design/refined-usage/01-07`, and the entry it
 instantiates. A name absent from this table does not belong in an artboard.
 
 | `data-component` | Entry in this file |
@@ -652,7 +702,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `icon-button` | Button (component) — icon-only, ghost/secondary |
 | `island` | Island (component) — the desktop pane |
 | `keycap` | Keycap (component) / Kbd |
-| `kind-swatch` | Treemap (derived pattern): kind swatch |
+| `kind-swatch` | Treemap (derived pattern): the 8 px swatch of the legend and the Selection block |
 | `list` | Explorer entries: grid and compact (app pattern) |
 | `list-row` | ListRow (component) / Explorer entries: compact row |
 | `meter` | Findings panel: the marked block's `Progress` meter |
@@ -689,13 +739,16 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `treemap` | Treemap (derived pattern) |
 | `treemap-column` | Treemap (derived pattern): map column |
 | `treemap-header` | Treemap (derived pattern): header row |
+| `treemap-label` | Treemap (derived pattern): chained label |
 | `treemap-legend` | Treemap (derived pattern): legend row |
+| `treemap-progress` | Treemap (derived pattern): progress line while measuring |
 | `treemap-selection-edge` | Treemap (derived pattern): selection edge |
 | `treemap-selection-wash` | Treemap (derived pattern): selection wash |
 | `treemap-tile` | Treemap (derived pattern): tile |
-| `treemap-tile-band` | Treemap (derived pattern): tile header row |
-| `treemap-tile-body` | Treemap (derived pattern): tile body |
+| `treemap-tile-band` | Treemap (derived pattern): top-level name band |
 | `treemap-tile-hatch` | Treemap (derived pattern): reclaimable hatch |
+| `treemap-tile-others` | Treemap (derived pattern): Others tile |
+| `treemap-tile-strip` | Treemap (derived pattern): top-level kind strip |
 | `usage-status` | Disk usage subbar and footer (app pattern) |
 | `usage-subbar` | Disk usage subbar (app pattern) |
 | `warning-line` | Findings panel: estimate warning |
