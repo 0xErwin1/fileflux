@@ -62,6 +62,37 @@ fn a_mark_survives_an_analysis_and_the_new_one_re_sizes_it() -> io::Result<()> {
 }
 
 #[test]
+fn analyze_again_keeps_the_marks_of_the_same_root() -> io::Result<()> {
+    let scratch = Scratch::new("marks-again")?;
+    let root = scratch.path();
+    sample(root)?;
+    let a = root.join("a");
+    let mut session = analysed(root, "/dev/sda1")?;
+    assert!(session.toggle_mark(&a, 1));
+
+    let mut again = UsageSession::again(Some(session), root.to_path_buf());
+    assert!(again.is_marked(&a), "the mark is kept while the walk runs");
+    let tree = tree_of(root)?;
+    let measured = tree.total(tree.find(&a).ok_or_else(|| io::Error::other("a"))?);
+    again.finish(tree);
+    assert_eq!(again.marks.entries(), [(a, measured)]);
+    Ok(())
+}
+
+#[test]
+fn a_walk_of_another_root_starts_without_marks() -> io::Result<()> {
+    let scratch = Scratch::new("marks-other-root")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = analysed(root, "/dev/sda1")?;
+    assert!(session.toggle_mark(&root.join("a"), 1));
+
+    let other = UsageSession::again(Some(session), root.join("b"));
+    assert_eq!(other.marked_summary().count, 0);
+    Ok(())
+}
+
+#[test]
 fn the_projection_counts_only_the_marks_of_the_analysed_volume() -> io::Result<()> {
     let scratch = Scratch::new("marks-projection")?;
     let root = scratch.path();

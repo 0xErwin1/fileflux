@@ -163,6 +163,19 @@ pub(crate) fn plan(session: Option<&UsageSession>, root: &Path) -> Plan {
 }
 
 impl UsageSession {
+    /// A new walk of `root` that replaces `previous`. Marks belong to the
+    /// folders, not to one measurement: a walk of the same root keeps them,
+    /// and [`Self::finish`] re-sizes them from the new tree.
+    pub(crate) fn again(previous: Option<Self>, root: PathBuf) -> Self {
+        let mut session = Self::walking(root);
+        if let Some(previous) =
+            previous.filter(|previous| previous.analysis_root == session.analysis_root)
+        {
+            session.marks = previous.marks;
+        }
+        session
+    }
+
     /// A session whose walk of `root` has just started.
     pub(crate) fn walking(root: PathBuf) -> Self {
         Self {

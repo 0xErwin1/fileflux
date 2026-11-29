@@ -270,7 +270,7 @@ impl Explorer {
             }
         });
         if let Some(tab) = self.tabs.by_id_mut(id) {
-            tab.usage = Some(UsageSession::walking(root));
+            tab.usage = Some(UsageSession::again(tab.usage.take(), root));
             tab.usage_run = Some(UsageRun {
                 cancel,
                 _task: task,
