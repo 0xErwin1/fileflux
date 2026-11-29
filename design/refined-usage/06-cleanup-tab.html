@@ -23,8 +23,10 @@
   --hatch:repeating-linear-gradient(45deg,rgba(247,244,247,.10) 0 1px,transparent 1px 7px);
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0}
-body{width:1398px;height:875px;overflow:hidden;background:var(--desk);
+html,body{margin:0;padding:0;height:100%}
+/* The window is the viewport: the app fills whatever the user resized it to, and so
+   does the artboard. No artboard pins a window size. */
+body{overflow:hidden;background:var(--desk);display:flex;flex-direction:column;
   color:var(--foreground);font:500 13px/18px var(--ui);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
 svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
@@ -32,7 +34,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .mono{font-family:var(--mono)}
 .island{background:var(--panel);border:1px solid var(--island-edge);
   clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)}
-.shell{height:875px;display:flex;flex-direction:column;padding:8px 8px 0}
+.shell{flex:1;min-height:0;display:flex;flex-direction:column;padding:8px 8px 0}
 .main{flex:1;display:flex;gap:8px;min-height:0;padding:0}
 .status{height:38px;display:flex;align-items:center;gap:14px;padding:0 16px;
   font:400 12px/16px var(--ui);color:var(--muted)}
@@ -40,7 +42,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .dot{width:6px;height:6px;background:var(--success);flex:0 0 auto}
 
 /* sidebar */
-.side{width:290px;flex:0 0 290px;height:100%;display:flex;flex-direction:column;overflow:hidden}
+.side{width:290px;flex:0 0 290px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .side-head{height:48px;flex:0 0 48px;display:flex;align-items:center;padding:0 14px}
 .sec-label{font:400 11px/18px var(--ui);color:var(--muted);margin:24px 0 8px;padding:0 16px}
 .navrow{position:relative;min-height:26px;display:flex;align-items:center;gap:8px;padding:0 16px;
@@ -127,7 +129,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 /* explorer body */
 .body{flex:1;min-height:0;display:flex;min-width:0}
 .entries{flex:1;min-width:0;min-height:0;overflow:hidden}
-.details{width:300px;flex:0 0 300px;height:100%;border-left:1px solid var(--line);
+.details{width:300px;flex:0 0 300px;min-height:0;border-left:1px solid var(--line);
   overflow:hidden;display:flex;flex-direction:column}
 .details .inner{padding-bottom:24px}
 .preview{height:180px;margin:16px 16px 0;background:var(--background);border:1px solid var(--line);
@@ -213,7 +215,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .chartcol{width:360px;flex:0 0 360px;padding:14px 14px 23px;border-right:1px solid var(--line);
   display:flex;flex-direction:column;align-items:center;justify-content:space-between;
   min-height:0;overflow:hidden}
-.chartcol svg.sun{margin:auto}
+.chartcol svg.sun{margin:auto;stroke:none}
 .legend{width:100%;display:flex;flex-direction:column;gap:6px;font:400 12px/16px var(--ui);flex:0 0 auto}
 .legend .lg{display:flex;align-items:center;gap:8px}
 .legend .lg i{width:8px;height:8px;flex:0 0 auto}
@@ -243,7 +245,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
   font:400 12px/16px var(--ui);color:var(--muted)}
 .map-legend .k{display:flex;align-items:center;gap:8px}
 .map-legend i{width:8px;height:8px;flex:0 0 auto}
-.map{position:relative;flex:1;min-height:0;background:var(--background)}
+.map{position:relative;flex:1;min-height:0;background:var(--background);overflow:hidden}
 
 /* treemap tiles */
 .tile-t{position:absolute;background:var(--panel);border:1px solid var(--line);box-shadow:0 0 0 3px var(--background);

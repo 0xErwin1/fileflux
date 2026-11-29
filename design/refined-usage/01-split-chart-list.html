@@ -23,8 +23,10 @@
   --hatch:repeating-linear-gradient(45deg,rgba(247,244,247,.10) 0 1px,transparent 1px 7px);
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0}
-body{width:1398px;height:875px;overflow:hidden;background:var(--desk);
+html,body{margin:0;padding:0;height:100%}
+/* The window is the viewport: the app fills whatever the user resized it to, and so
+   does the artboard. No artboard pins a window size. */
+body{overflow:hidden;background:var(--desk);display:flex;flex-direction:column;
   color:var(--foreground);font:500 13px/18px var(--ui);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
 svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
@@ -32,7 +34,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .mono{font-family:var(--mono)}
 .island{background:var(--panel);border:1px solid var(--island-edge);
   clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)}
-.shell{height:875px;display:flex;flex-direction:column;padding:8px 8px 0}
+.shell{flex:1;min-height:0;display:flex;flex-direction:column;padding:8px 8px 0}
 .main{flex:1;display:flex;gap:8px;min-height:0;padding:0}
 .status{height:38px;display:flex;align-items:center;gap:14px;padding:0 16px;
   font:400 12px/16px var(--ui);color:var(--muted)}
@@ -40,7 +42,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .dot{width:6px;height:6px;background:var(--success);flex:0 0 auto}
 
 /* sidebar */
-.side{width:290px;flex:0 0 290px;height:100%;display:flex;flex-direction:column;overflow:hidden}
+.side{width:290px;flex:0 0 290px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .side-head{height:48px;flex:0 0 48px;display:flex;align-items:center;padding:0 14px}
 .sec-label{font:400 11px/18px var(--ui);color:var(--muted);margin:24px 0 8px;padding:0 16px}
 .navrow{position:relative;min-height:26px;display:flex;align-items:center;gap:8px;padding:0 16px;
@@ -127,7 +129,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 /* explorer body */
 .body{flex:1;min-height:0;display:flex;min-width:0}
 .entries{flex:1;min-width:0;min-height:0;overflow:hidden}
-.details{width:300px;flex:0 0 300px;height:100%;border-left:1px solid var(--line);
+.details{width:300px;flex:0 0 300px;min-height:0;border-left:1px solid var(--line);
   overflow:hidden;display:flex;flex-direction:column}
 .details .inner{padding-bottom:24px}
 .preview{height:180px;margin:16px 16px 0;background:var(--background);border:1px solid var(--line);
@@ -213,7 +215,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .chartcol{width:360px;flex:0 0 360px;padding:14px 14px 23px;border-right:1px solid var(--line);
   display:flex;flex-direction:column;align-items:center;justify-content:space-between;
   min-height:0;overflow:hidden}
-.chartcol svg.sun{margin:auto}
+.chartcol svg.sun{margin:auto;stroke:none}
 .legend{width:100%;display:flex;flex-direction:column;gap:6px;font:400 12px/16px var(--ui);flex:0 0 auto}
 .legend .lg{display:flex;align-items:center;gap:8px}
 .legend .lg i{width:8px;height:8px;flex:0 0 auto}
@@ -243,7 +245,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
   font:400 12px/16px var(--ui);color:var(--muted)}
 .map-legend .k{display:flex;align-items:center;gap:8px}
 .map-legend i{width:8px;height:8px;flex:0 0 auto}
-.map{position:relative;flex:1;min-height:0;background:var(--background)}
+.map{position:relative;flex:1;min-height:0;background:var(--background);overflow:hidden}
 
 /* treemap tiles */
 .tile-t{position:absolute;background:var(--panel);border:1px solid var(--line);box-shadow:0 0 0 3px var(--background);
@@ -413,7 +415,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 </div>
       <div class="usage-body">
   <section class="chartcol" data-component="ring-chart-panel">
-    <svg class="sun" width="332" height="332" viewBox="0 0 332 332" role="img" aria-label="Sunburst of home, 193 MB in 3 rings" data-component="ring-chart"><path d="M166.00 73.48 A92.52 92.52 0 0 1 221.91 239.71 L202.22 213.74 A59.93 59.93 0 0 0 166.00 106.07 Z" fill="#A9C7F4" stroke="var(--panel)" stroke-width="1"/><path d="M166.00 40.89 A125.11 125.11 0 1 1 158.78 41.10 L160.66 73.64 A92.52 92.52 0 1 0 166.00 73.48 Z" fill="#4E8CE9" stroke="var(--panel)" stroke-width="1"/><path d="M166.00 8.30 A157.70 157.70 0 1 1 154.14 8.75 L156.59 41.25 A125.11 125.11 0 1 0 166.00 40.89 Z" fill="#377DE6" stroke="var(--panel)" stroke-width="1"/><path d="M154.14 8.75 A157.70 157.70 0 0 1 165.89 8.30 L165.92 40.89 A125.11 125.11 0 0 0 156.59 41.25 Z" fill="#1B69DE" stroke="var(--panel)" stroke-width="1"/><path d="M158.78 41.10 A125.11 125.11 0 0 1 165.96 40.89 L165.97 73.48 A92.52 92.52 0 0 0 160.66 73.64 Z" fill="#2E77E5" stroke="var(--panel)" stroke-width="1"/><path d="M156.89 8.56 A157.70 157.70 0 1 1 156.89 8.56 L158.78 41.10 A125.11 125.11 0 1 0 158.78 41.10 Z" fill="#377DE6" stroke="var(--panel)" stroke-width="1"/><path d="M156.89 8.56 A157.70 157.70 0 0 1 162.68 8.33 L163.37 40.92 A125.11 125.11 0 0 0 158.78 41.10 Z" fill="#1B69DE" stroke="var(--panel)" stroke-width="1"/><path d="M221.91 239.71 A92.52 92.52 0 0 1 76.78 190.47 L108.21 181.85 A59.93 59.93 0 0 0 202.22 213.74 Z" fill="#4586E8" stroke="var(--panel)" stroke-width="1"/><path d="M241.61 265.67 A125.11 125.11 0 1 1 241.61 265.67 L221.91 239.71 A92.52 92.52 0 1 0 221.91 239.71 Z" fill="#4E8CE9" stroke="var(--panel)" stroke-width="1"/><path d="M76.78 190.47 A92.52 92.52 0 0 1 161.48 73.59 L163.07 106.15 A59.93 59.93 0 0 0 108.21 181.85 Z" fill="#2572E4" stroke="var(--panel)" stroke-width="1"/><path d="M45.35 199.09 A125.11 125.11 0 1 1 291.09 168.25 L258.50 167.66 A92.52 92.52 0 1 0 76.78 190.47 Z" fill="#4E8CE9" stroke="var(--panel)" stroke-width="1"/><path d="M13.91 207.71 A157.70 157.70 0 1 1 13.91 207.71 L45.35 199.09 A125.11 125.11 0 1 0 45.35 199.09 Z" fill="#377DE6" stroke="var(--panel)" stroke-width="1"/><path d="M291.09 168.25 A125.11 125.11 0 0 1 45.35 199.09 L76.78 190.47 A92.52 92.52 0 0 0 258.50 167.66 Z" fill="#2E77E5" stroke="var(--panel)" stroke-width="1"/><path d="M323.67 168.84 A157.70 157.70 0 1 1 323.67 168.84 L291.09 168.25 A125.11 125.11 0 1 0 291.09 168.25 Z" fill="#377DE6" stroke="var(--panel)" stroke-width="1"/><path d="M161.48 73.59 A92.52 92.52 0 0 1 166.00 73.48 L166.00 106.07 A59.93 59.93 0 0 0 163.07 106.15 Z" fill="#1961CC" stroke="var(--panel)" stroke-width="1"/><path d="M159.88 41.04 A125.11 125.11 0 1 1 159.88 41.04 L161.48 73.59 A92.52 92.52 0 1 0 161.48 73.59 Z" fill="#4E8CE9" stroke="var(--panel)" stroke-width="1"/><circle cx="166.0" cy="166.0" r="59.93" fill="var(--panel)"/><text x="166.0" y="164.0" text-anchor="middle" font-family="Archivo" font-weight="700" font-size="15" fill="#F7F4F7">home</text><text x="166.0" y="179.0" text-anchor="middle" font-family="JetBrains Mono" font-size="11" fill="#8E8996">193 MB</text></svg>
+    <svg class="sun" width="332" height="332" viewBox="0 0 332 332" role="img" aria-label="Sunburst of home, 193 MB in 3 rings" data-component="ring-chart"><path d="M166.00 73.48 A92.52 92.52 0 0 1 221.91 239.71 L202.22 213.74 A59.93 59.93 0 0 0 166.00 106.07 Z" fill="#A9C7F4"/><path d="M166.00 40.89 A125.11 125.11 0 0 1 243.86 263.93 L223.58 238.42 A92.52 92.52 0 0 0 166.00 73.48 Z" fill="#4E8CE9"/><path d="M166.00 8.30 A157.70 157.70 0 0 1 267.76 286.48 L246.73 261.58 A125.11 125.11 0 0 0 166.00 40.89 Z" fill="#377DE6"/><path d="M267.76 286.48 A157.70 157.70 0 0 1 264.18 289.41 L243.89 263.91 A125.11 125.11 0 0 0 246.73 261.58 Z" fill="#377DE6"/><path d="M264.18 289.41 A157.70 157.70 0 0 1 264.15 289.44 L243.86 263.93 A125.11 125.11 0 0 0 243.89 263.91 Z" fill="#48424D"/><path d="M243.86 263.93 A125.11 125.11 0 0 1 241.61 265.67 L221.91 239.71 A92.52 92.52 0 0 0 223.58 238.42 Z" fill="#48424D"/><path d="M221.91 239.71 A92.52 92.52 0 0 1 76.78 190.47 L108.21 181.85 A59.93 59.93 0 0 0 202.22 213.74 Z" fill="#4586E8"/><path d="M241.61 265.67 A125.11 125.11 0 0 1 45.35 199.09 L76.78 190.47 A92.52 92.52 0 0 0 221.91 239.71 Z" fill="#2E77E5"/><path d="M76.78 190.47 A92.52 92.52 0 0 1 161.48 73.59 L163.07 106.15 A59.93 59.93 0 0 0 108.21 181.85 Z" fill="#2572E4"/><path d="M45.35 199.09 A125.11 125.11 0 0 1 71.00 84.59 L95.75 105.80 A92.52 92.52 0 0 0 76.78 190.47 Z" fill="#1A65D5"/><path d="M13.91 207.71 A157.70 157.70 0 0 1 46.25 63.39 L71.00 84.59 A125.11 125.11 0 0 0 45.35 199.09 Z" fill="#185ABF"/><path d="M71.00 84.59 A125.11 125.11 0 0 1 159.88 41.04 L161.48 73.59 A92.52 92.52 0 0 0 95.75 105.80 Z" fill="#1A65D5"/><path d="M46.25 63.39 A157.70 157.70 0 0 1 158.29 8.49 L159.88 41.04 A125.11 125.11 0 0 0 71.00 84.59 Z" fill="#185ABF"/><path d="M161.48 73.59 A92.52 92.52 0 0 1 166.00 73.48 L166.00 106.07 A59.93 59.93 0 0 0 163.07 106.15 Z" fill="#1961CC"/><path d="M159.88 41.04 A125.11 125.11 0 0 1 166.00 40.89 L166.00 73.48 A92.52 92.52 0 0 0 161.48 73.59 Z" fill="#1656B6"/><circle cx="166.0" cy="166.0" r="59.93" fill="var(--panel)"/><text x="166.0" y="164.0" text-anchor="middle" font-family="Archivo" font-weight="700" font-size="15" fill="#F7F4F7">home</text><text x="166.0" y="179.0" text-anchor="middle" font-family="JetBrains Mono" font-size="11" fill="#8E8996">193 MB</text></svg>
     <div class="legend" data-component="chart-legend"><div class="lg"><i style="background:#659BEC"></i><span class="n">work</span><b>76.6 MB</b></div><div class="lg"><i style="background:#4586E8"></i><span class="n">Pictures</span><b>60 MB</b></div><div class="lg"><i style="background:#2572E4"></i><span class="n">.cache</span><b>55 MB</b></div></div>
   </section>
   <section class="listcol" data-component="table">

@@ -23,8 +23,9 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0}
-body{background:var(--desk);color:var(--foreground);font:500 13px/18px var(--ui);
-  padding:28px 32px 64px;max-width:1180px}
+/* The page fills the frame; prose keeps its reading measure through `p`/`.sub`. */
+body{min-height:100%;background:var(--desk);color:var(--foreground);font:500 13px/18px var(--ui);
+  padding:28px 32px 64px}
 svg{display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;
   stroke-linejoin:round;flex:0 0 auto}
 h1{margin:0;font:700 22px/28px var(--ui);color:var(--strong)}

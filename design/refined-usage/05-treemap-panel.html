@@ -23,8 +23,10 @@
   --hatch:repeating-linear-gradient(45deg,rgba(247,244,247,.10) 0 1px,transparent 1px 7px);
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0}
-body{width:1398px;height:875px;overflow:hidden;background:var(--desk);
+html,body{margin:0;padding:0;height:100%}
+/* The window is the viewport: the app fills whatever the user resized it to, and so
+   does the artboard. No artboard pins a window size. */
+body{overflow:hidden;background:var(--desk);display:flex;flex-direction:column;
   color:var(--foreground);font:500 13px/18px var(--ui);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
 svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
@@ -32,7 +34,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .mono{font-family:var(--mono)}
 .island{background:var(--panel);border:1px solid var(--island-edge);
   clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)}
-.shell{height:875px;display:flex;flex-direction:column;padding:8px 8px 0}
+.shell{flex:1;min-height:0;display:flex;flex-direction:column;padding:8px 8px 0}
 .main{flex:1;display:flex;gap:8px;min-height:0;padding:0}
 .status{height:38px;display:flex;align-items:center;gap:14px;padding:0 16px;
   font:400 12px/16px var(--ui);color:var(--muted)}
@@ -40,7 +42,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .dot{width:6px;height:6px;background:var(--success);flex:0 0 auto}
 
 /* sidebar */
-.side{width:290px;flex:0 0 290px;height:100%;display:flex;flex-direction:column;overflow:hidden}
+.side{width:290px;flex:0 0 290px;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .side-head{height:48px;flex:0 0 48px;display:flex;align-items:center;padding:0 14px}
 .sec-label{font:400 11px/18px var(--ui);color:var(--muted);margin:24px 0 8px;padding:0 16px}
 .navrow{position:relative;min-height:26px;display:flex;align-items:center;gap:8px;padding:0 16px;
@@ -127,7 +129,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 /* explorer body */
 .body{flex:1;min-height:0;display:flex;min-width:0}
 .entries{flex:1;min-width:0;min-height:0;overflow:hidden}
-.details{width:300px;flex:0 0 300px;height:100%;border-left:1px solid var(--line);
+.details{width:300px;flex:0 0 300px;min-height:0;border-left:1px solid var(--line);
   overflow:hidden;display:flex;flex-direction:column}
 .details .inner{padding-bottom:24px}
 .preview{height:180px;margin:16px 16px 0;background:var(--background);border:1px solid var(--line);
@@ -213,7 +215,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .chartcol{width:360px;flex:0 0 360px;padding:14px 14px 23px;border-right:1px solid var(--line);
   display:flex;flex-direction:column;align-items:center;justify-content:space-between;
   min-height:0;overflow:hidden}
-.chartcol svg.sun{margin:auto}
+.chartcol svg.sun{margin:auto;stroke:none}
 .legend{width:100%;display:flex;flex-direction:column;gap:6px;font:400 12px/16px var(--ui);flex:0 0 auto}
 .legend .lg{display:flex;align-items:center;gap:8px}
 .legend .lg i{width:8px;height:8px;flex:0 0 auto}
@@ -243,7 +245,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
   font:400 12px/16px var(--ui);color:var(--muted)}
 .map-legend .k{display:flex;align-items:center;gap:8px}
 .map-legend i{width:8px;height:8px;flex:0 0 auto}
-.map{position:relative;flex:1;min-height:0;background:var(--background)}
+.map{position:relative;flex:1;min-height:0;background:var(--background);overflow:hidden}
 
 /* treemap tiles */
 .tile-t{position:absolute;background:var(--panel);border:1px solid var(--line);box-shadow:0 0 0 3px var(--background);
@@ -418,7 +420,179 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
       <span class="meta">/tmp/ff-fixture2-OwhZJE/home · 193 MB · 21 items</span>
       <button class="btn inline" aria-disabled="true" data-component="button-secondary"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>Up a level</button>
     </div>
-    <div class="map" data-component="treemap"><div class="tile-t d1" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#27344C" data-component="kind-swatch"></i><span class="nm">work</span><span class="sz">76.6 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:9.0px;top:30.0px;width:500.4px;height:306.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#304363" data-component="kind-swatch"></i><span class="nm">atlas</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:14.0px;top:50.0px;width:484.6px;height:281.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">node_modules</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d1" style="left:4.0px;top:341.6px;width:515.0px;height:264.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#492525" data-component="kind-swatch"></i><span class="nm">Pictures</span><span class="sz">60 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:9.0px;top:367.6px;width:505.0px;height:233.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#612E2C" data-component="kind-swatch"></i><span class="nm">holiday.raw</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d1" style="left:519.0px;top:4.0px;width:213.0px;height:586.0px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#493A1D" data-component="kind-swatch"></i><span class="nm">.cache</span><span class="sz">55 MB</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d2" style="left:524.0px;top:30.0px;width:203.0px;height:302.7px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">pip</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:529.0px;top:50.0px;width:193.0px;height:277.7px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">wheel.whl</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:524.0px;top:332.7px;width:203.0px;height:252.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">uv</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d3" style="left:529.0px;top:352.7px;width:193.0px;height:227.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">archive.bin</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="sel-wash" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-selection-wash"></div><div class="sel-edge" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-selection-edge"></div></div>
+    <div class="map" id="tm-map" data-component="treemap"><div class="tile-t d1" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#27344C" data-component="kind-swatch"></i><span class="nm">work</span><span class="sz">76.6 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:9.0px;top:30.0px;width:500.4px;height:306.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#304363" data-component="kind-swatch"></i><span class="nm">atlas</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:14.0px;top:50.0px;width:484.5px;height:281.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">node_modules</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d1" style="left:4.0px;top:341.6px;width:515.0px;height:264.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#492525" data-component="kind-swatch"></i><span class="nm">Pictures</span><span class="sz">60 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:9.0px;top:367.6px;width:505.0px;height:233.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#612E2C" data-component="kind-swatch"></i><span class="nm">holiday.raw</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d1" style="left:519.0px;top:4.0px;width:213.0px;height:586.0px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#493A1D" data-component="kind-swatch"></i><span class="nm">.cache</span><span class="sz">55 MB</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d2" style="left:524.0px;top:30.0px;width:203.0px;height:302.7px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">pip</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:529.0px;top:50.0px;width:193.0px;height:277.7px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">wheel.whl</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:524.0px;top:332.7px;width:203.0px;height:252.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">uv</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d3" style="left:529.0px;top:352.7px;width:193.0px;height:227.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">archive.bin</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="sel-wash" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-selection-wash"></div><div class="sel-edge" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-selection-edge"></div></div>
+<script>
+(function () {
+  var TREE = [{"n":"work","b":76615680,"k":"Code","c":[{"n":"atlas","b":75911168,"k":"Code","c":[{"n":"node_modules","b":75001856,"k":"Cache","c":[{"n":"bundle.js","b":75001856,"k":"Code","c":[]}]},{"n":"src","b":901120,"k":"Code","c":[{"n":"index.ts","b":901120,"k":"Code","c":[]}]},{"n":"Cargo.toml","b":4096,"k":"Code","c":[]},{"n":"package.json","b":4096,"k":"Code","c":[]}]},{"n":"fileflux","b":700416,"k":"Code","c":[{"n":"src","b":700416,"k":"Code","c":[{"n":"main.rs","b":700416,"k":"Code","c":[]}]},{"n":"Cargo.toml","b":4096,"k":"Other","c":[]}]}]},{"n":"Pictures","b":60002304,"k":"Media","c":[{"n":"holiday.raw","b":60002304,"k":"Media","c":[]}]},{"n":".cache","b":55005184,"k":"Cache","c":[{"n":"pip","b":30003200,"k":"Cache","c":[{"n":"wheel.whl","b":30003200,"k":"Cache","c":[]}]},{"n":"uv","b":25001984,"k":"Cache","c":[{"n":"archive.bin","b":25001984,"k":"Cache","c":[]}]}]},{"n":"notes","b":1503232,"k":"Other","c":[{"n":"todo.txt","b":1503232,"k":"Other","c":[]}]}];
+  var HATCH = {"node_modules": 1, ".cache": 1, "uv": 1, "target": 1};
+  var KIND = {Code: "#6EA8FF", Cache: "#FFC23D", Media: "#FF6B5E",
+              Other: "#37333D", Toolchain: "#7BE0A0", Git: "#8E8996"};
+  var DEPTH_SHARE = [0.24, 0.34, 0.46];
+
+  function kindFill(kind, depth) {
+    var base = (KIND[kind] || KIND.Other).slice(1);
+    var share = DEPTH_SHARE[Math.min(depth - 1, 2)];
+    var out = "#";
+    for (var i = 0; i < 3; i += 1) {
+      var c = parseInt(base.substr(i * 2, 2), 16);
+      var ground = [0x10, 0x0F, 0x13][i];
+      out += ("0" + Math.round(c * share + ground * (1 - share)).toString(16)).slice(-2);
+    }
+    return out.toUpperCase();
+  }
+
+  function fmt(bytes) {
+    var mb = bytes / 1e6;
+    if (mb >= 100) { return Math.round(mb) + " MB"; }
+    if (mb >= 10) { return (mb.toFixed(1)).replace(".0", "") + " MB"; }
+    if (mb >= 1) { return mb.toFixed(1) + " MB"; }
+    return Math.max(1, Math.round(bytes / 1024)) + " KB";
+  }
+
+  // The squarified layout: rows of tiles kept as square as the area allows.
+  function squarify(values, x, y, w, h) {
+    var total = values.reduce(function (a, b) { return a + b; }, 0);
+    if (total <= 0) { return []; }
+    var scale = w * h / total;
+    var areas = values.map(function (v) { return v * scale; });
+    var out = [];
+    var rect = [x, y, w, h];
+    var row = [];
+
+    function worst(rs, side) {
+      if (!rs.length) { return Infinity; }
+      var s = rs.reduce(function (a, b) { return a + b; }, 0);
+      var mx = Math.max.apply(null, rs);
+      var mn = Math.min.apply(null, rs);
+      return Math.max(side * side * mx / (s * s), (s * s) / (side * side * mn));
+    }
+
+    function layoutRow(rs) {
+      var s = rs.reduce(function (a, b) { return a + b; }, 0);
+      if (rect[2] >= rect[3]) {
+        var colW = s / rect[3];
+        var yy = rect[1];
+        rs.forEach(function (a) {
+          var hh = a / colW;
+          out.push([rect[0], yy, colW, hh]);
+          yy += hh;
+        });
+        rect = [rect[0] + colW, rect[1], rect[2] - colW, rect[3]];
+      } else {
+        var rowH = s / rect[2];
+        var xx = rect[0];
+        rs.forEach(function (a) {
+          var ww = a / rowH;
+          out.push([xx, rect[1], ww, rowH]);
+          xx += ww;
+        });
+        rect = [rect[0], rect[1] + rowH, rect[2], rect[3] - rowH];
+      }
+    }
+
+    areas.forEach(function (a) {
+      var side = Math.min(rect[2], rect[3]);
+      if (row.length && worst(row.concat([a]), side) > worst(row, side)) {
+        layoutRow(row);
+        row = [];
+      }
+      row.push(a);
+    });
+    if (row.length) { layoutRow(row); }
+    return out;
+  }
+
+  function tile(name, bytes, kind, rx, ry, rw, rh, depth, sizes) {
+    var band = depth === 1 ? 22 : 16;
+    var bandBg = kindFill(kind, depth);
+    return '<div class="tile-t d' + Math.min(depth, 3) + '" style="left:' + rx.toFixed(1) +
+      'px;top:' + ry.toFixed(1) + 'px;width:' + rw.toFixed(1) + 'px;height:' + rh.toFixed(1) +
+      'px" data-component="treemap-tile">' +
+      '<div class="band" data-component="treemap-tile-band">' +
+      '<i class="kswatch" style="background:' + bandBg + '" data-component="kind-swatch"></i>' +
+      '<span class="nm">' + name + '</span>' +
+      (sizes ? '<span class="sz">' + fmt(bytes) + '</span>' : '') +
+      '</div><div class="area" data-component="treemap-tile-body">' +
+      (HATCH[name] ? '<div class="hatch-overlay" data-component="treemap-tile-hatch"></div>' : '') +
+      '</div></div>';
+  }
+
+  // One level of nested panels inside `rect`.
+  function nested(kids, rx, ry, rw, rh, depth, out) {
+    var kept = kids.filter(function (k) { return total(k) / sum(kids) >= 0.008; });
+    var drawn = kept.slice();
+    if (drawn.length < kids.length) {
+      drawn.push({n: "Others", b: sum(kids) - sum(kept), k: "Other", c: []});
+    }
+    if (!drawn.length) { return; }
+    var rects = squarify(drawn.map(function (k) { return k.b; }), rx + 4, ry + 4, rw - 8, rh - 8);
+    drawn.forEach(function (k, index) {
+      var r = rects[index];
+      var band = depth === 1 ? 22 : 16;
+      if (r[2] < 12 || r[3] < band + 4) { return; }
+      out.push(tile(k.n, k.b, k.k, r[0], r[1], r[2], r[3], depth, false));
+      var cw = r[2] - 2;
+      var ch = r[3] - band - 2;
+      if (k.c && k.c.length && depth < 3 && cw > 60 && ch > 34 && cw * ch > 2400) {
+        nested(k.c, r[0] + 1, r[1] + band, cw, ch, depth + 1, out);
+      }
+    });
+  }
+
+  function total(k) {
+    return k.c && k.c.length ? Math.max(k.b, sum(k.c)) : k.b;
+  }
+  function sum(kids) {
+    return kids.reduce(function (a, k) { return a + k.b; }, 0);
+  }
+
+  function build(map) {
+    var w = map.clientWidth;
+    var h = map.clientHeight;
+    if (w < 40 || h < 40) { return; }
+    var out = [];
+    var pad = 4;
+    var rects = squarify(TREE.map(function (k) { return k.b; }), pad, pad, w - 2 * pad, h - 2 * pad);
+    TREE.forEach(function (k, index) {
+      var r = rects[index];
+      if (r[2] < 12 || r[3] < 26) { return; }
+      out.push(tile(k.n, k.b, k.k, r[0], r[1], r[2], r[3], 1, true));
+      var cw = r[2] - 2;
+      var ch = r[3] - 23;
+      if (k.c && k.c.length && cw > 60 && ch > 34) {
+        nested(k.c, r[0] + 1, r[1] + 22, cw, ch, 2, out);
+      }
+    });
+    TREE.forEach(function (k, index) {
+      if (k.n !== "work") { return; }
+      var r = rects[index];
+      var box = 'left:' + r[0].toFixed(1) + 'px;top:' + r[1].toFixed(1) + 'px;width:' +
+        r[2].toFixed(1) + 'px;height:' + r[3].toFixed(1) + 'px';
+      out.push('<div class="sel-wash" style="' + box +
+        '" data-component="treemap-selection-wash"></div>');
+      out.push('<div class="sel-edge" style="' + box +
+        '" data-component="treemap-selection-edge"></div>');
+    });
+    map.innerHTML = out.join("");
+  }
+
+  var map = document.getElementById("tm-map");
+  if (!map) { return; }
+  function start() {
+    build(map);
+    if (window.ResizeObserver) {
+      new ResizeObserver(function () { build(map); }).observe(map);
+    } else {
+      window.addEventListener("resize", function () { build(map); });
+    }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start);
+  } else {
+    start();
+  }
+}());
+</script>
     <div class="map-legend" data-component="treemap-legend">
       <span class="k"><i style="background:#27344C"></i>Code</span>
       <span class="k"><i style="background:#493A1D"></i>Cache</span>
