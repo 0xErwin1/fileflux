@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use fileflux::core::Location;
-use fileflux::core::usage::{UsageEnd, UsageProgress, UsageTree, analyze};
+use fileflux::core::usage::{Partial, PartialRow, UsageEnd, UsageProgress, UsageTree, analyze};
 
 use super::*;
 use crate::explorer::arrange::Arrangement;
@@ -978,5 +978,41 @@ fn up_by_key_goes_to_the_parent_inside_the_analysis_only() -> io::Result<()> {
     assert_eq!(session.up_target(), None);
     session.show(&scratch.path().join("a"));
     assert_eq!(session.up_target(), Some(scratch.path().to_path_buf()));
+    Ok(())
+}
+
+// --- review gating ------------------------------------------------------------------
+
+#[test]
+fn the_review_button_needs_a_mark_before_it_can_be_pressed() -> io::Result<()> {
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    assert!(
+        !session.review_ready(),
+        "no marks while the walk runs, so nothing to review"
+    );
+    session.progress(Partial {
+        rows: vec![PartialRow {
+            name: "big".into(),
+            is_folder: true,
+            bytes: 90,
+            items: 9,
+            incomplete: false,
+            done: false,
+        }],
+        bytes: 100,
+        items: 10,
+        ..Partial::default()
+    });
+    assert!(!session.review_ready());
+
+    let scratch = Scratch::new("review-gate")?;
+    sample(scratch.path())?;
+    let mut session = ready(scratch.path())?;
+    assert!(!session.review_ready(), "nothing is marked yet");
+    session.set_mark(&scratch.path().join("a"), 1, true);
+    assert!(
+        session.review_ready(),
+        "a mark is what Review\u{2026} acts on"
+    );
     Ok(())
 }

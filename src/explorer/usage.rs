@@ -538,9 +538,14 @@ impl Explorer {
         let resized = session.set_map_size(size);
         // Laying the map out here is what puts it on screen: the frame being
         // measured drew the cache from before this call, whether it was absent
-        // or belonged to another folder.
+        // or belonged to another folder. While the walk runs there is no tree
+        // yet, so the map is the one level of tiles counted so far.
         let before = session.layouts();
-        let laid = session.treemap_layout(size).is_some();
+        let laid = if session.tree().is_some() {
+            session.treemap_layout(size).is_some()
+        } else {
+            session.partial_layout(size).is_some()
+        };
         let rebuilt = laid && (session.layouts() != before || resized);
         if rebuilt {
             // A notify from inside the layout pass schedules no frame of its

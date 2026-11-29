@@ -27,7 +27,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 
-use super::session::UsageSession;
+use super::session::{Phase, UsageSession};
 use super::treemap_view::kind_fill;
 use crate::explorer::icon;
 use crate::explorer::util::format_modified;
@@ -85,6 +85,23 @@ pub(crate) fn finding_line(finding: Finding) -> String {
         Finding::Reclaimable(reason) => reason.label().to_owned(),
         Finding::GitWorktree { age_days } => format!("Worktree, {age_days} days idle"),
         Finding::StaleExperiment { age_days } => format!("Untouched {age_days} days"),
+    }
+}
+
+/// What the findings list says in place of the findings while there is no
+/// tree: the list's standing measuring note (the same words the empty list and
+/// the Rings hole use), or that the walk stopped before anything could be
+/// checked.
+pub(crate) const MEASURING_NOTE: &str = "Measuring\u{2026}";
+pub(crate) const STOPPED_NOTE: &str = "Not checked: the walk stopped before it ended.";
+
+/// The line the findings list shows instead of the findings, when there are
+/// none to show yet.
+pub(crate) fn findings_note(session: &UsageSession) -> Option<&'static str> {
+    match &session.phase {
+        Phase::Walking(_) => Some(MEASURING_NOTE),
+        Phase::Stopped(_) => Some(STOPPED_NOTE),
+        _ => None,
     }
 }
 
@@ -366,6 +383,15 @@ fn findings_block(
         .gap(px(8.0))
         .overflow_hidden()
         .child(section("Worth a look", cx));
+    if let Some(note) = findings_note(session) {
+        list = list.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(colors.muted)
+                .child(note),
+        );
+        return list.into_any_element();
+    }
     if session.findings.is_empty() {
         list = list.child(
             div()
@@ -553,7 +579,7 @@ fn marked_block(
         );
     }
     let mut review = Button::new("explorer-usage-review", "Review\u{2026}").primary();
-    if summary.count == 0 {
+    if !session.review_ready() {
         review = review.disabled(true);
     } else {
         review = review.on_click(cx.listener(|this, _event, _window, cx| {

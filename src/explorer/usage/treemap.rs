@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fileflux::core::treemap::{self, Options, Rect, Size, Tile, TileId, View};
-use fileflux::core::usage::{NodeId, UsageTiles, UsageTree};
+use fileflux::core::treemap::{self, Options, Rect, Size, Tile, TileId, Tree, View, layout};
+use fileflux::core::usage::{NodeId, Partial, PartialRow, UsageTiles, UsageTree};
 
 /// Which page of the disk usage view is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +98,106 @@ pub(crate) struct Show {
     pub(crate) folder: NodeId,
     pub(crate) bytes: u64,
     pub(crate) items: u64,
+}
+
+/// What the walk's map was laid out for: the folder drawn and the map's size.
+/// The rows are the map's own, and a newer count drops the map (see
+/// [`super::session::UsageSession::progress`]), so they need no stamp.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartialStamp {
+    pub(crate) shown: PathBuf,
+    pub(crate) size: Size,
+}
+
+/// The map while the walk runs: the children measured so far, one level deep,
+/// in the same geometry as the finished map ([`options`]), so the mosaic a
+/// person watches is the mosaic they end on.
+#[derive(Debug)]
+pub(crate) struct PartialMap {
+    pub(crate) stamp: PartialStamp,
+    /// The rows the tiles stand for, largest first: tile id `n + 1` is
+    /// `rows[n]`.
+    rows: Vec<PartialRow>,
+    pub(crate) tiles: Vec<Tile>,
+}
+
+impl PartialMap {
+    /// Lays the rows of `partial` out in `size`, as the children of `shown`.
+    pub(crate) fn new(partial: &Partial, shown: &Path, size: Size) -> Self {
+        let rows = partial.ranked();
+        let area = Rect::new(0.0, 0.0, size.w, size.h);
+        let tiles = layout(
+            &PartialTiles { rows: &rows },
+            PARTIAL_ROOT,
+            area,
+            &options(),
+        );
+        Self {
+            stamp: PartialStamp {
+                shown: shown.to_path_buf(),
+                size,
+            },
+            rows,
+            tiles,
+        }
+    }
+
+    /// The row the tile's id names, when it names a row and not the folded
+    /// tail.
+    pub(crate) fn row(&self, id: TileId) -> Option<&PartialRow> {
+        usize::try_from(id)
+            .ok()?
+            .checked_sub(1)
+            .and_then(|index| self.rows.get(index))
+    }
+}
+
+/// The root of the partial graph: its children are the measured rows.
+const PARTIAL_ROOT: TileId = 0;
+
+/// The measured rows as the layout's [`Tree`]. The root is the folder being
+/// walked; every child is one row, and none of them has children yet, because
+/// the walk has not finished a folder: there is nothing below it to draw.
+struct PartialTiles<'a> {
+    rows: &'a [PartialRow],
+}
+
+impl PartialTiles<'_> {
+    fn row(&self, id: TileId) -> Option<&PartialRow> {
+        usize::try_from(id)
+            .ok()?
+            .checked_sub(1)
+            .and_then(|index| self.rows.get(index))
+    }
+}
+
+impl Tree for PartialTiles<'_> {
+    fn size(&self, id: TileId) -> u64 {
+        if id == PARTIAL_ROOT {
+            self.rows.iter().map(|row| row.bytes).sum()
+        } else {
+            self.row(id).map_or(0, |row| row.bytes)
+        }
+    }
+
+    fn is_folder(&self, id: TileId) -> bool {
+        id == PARTIAL_ROOT || self.row(id).is_some_and(|row| row.is_folder)
+    }
+
+    fn child_count(&self, id: TileId) -> usize {
+        if id == PARTIAL_ROOT {
+            self.rows.len()
+        } else {
+            0
+        }
+    }
+
+    fn child(&self, id: TileId, index: usize) -> Option<TileId> {
+        if id != PARTIAL_ROOT || index >= self.rows.len() {
+            return None;
+        }
+        TileId::try_from(index).ok()?.checked_add(1)
+    }
 }
 
 /// What a layout was computed for: the folder drawn, the map's size and the

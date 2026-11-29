@@ -358,3 +358,164 @@ fn removing_the_folder_being_shown_goes_up_to_the_nearest_one_left() -> io::Resu
     );
     Ok(())
 }
+
+// --- the map and the panel while the walk runs --------------------------------
+
+/// The rows a running walk streams: the root's children, biggest last as the
+/// walk reports them.
+fn streamed() -> fileflux::core::usage::Partial {
+    use fileflux::core::usage::{Partial, PartialRow};
+    Partial {
+        rows: vec![
+            PartialRow {
+                name: "small".into(),
+                is_folder: true,
+                bytes: 10,
+                items: 1,
+                incomplete: false,
+                done: true,
+            },
+            PartialRow {
+                name: "big".into(),
+                is_folder: true,
+                bytes: 90,
+                items: 9,
+                incomplete: false,
+                done: false,
+            },
+        ],
+        bytes: 100,
+        items: 10,
+        ..Partial::default()
+    }
+}
+
+#[test]
+fn the_map_draws_the_children_measured_so_far_one_level_deep() {
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    let size = map_size();
+    let before = session.partial_layout(size).map(|map| map.tiles.len());
+    assert_eq!(before, Some(0), "nothing measured yet, nothing to draw");
+
+    session.progress(streamed());
+    let map = session.partial_layout(size).expect("the walk's map");
+    let drawn: Vec<(&str, u64)> = map
+        .tiles
+        .iter()
+        .filter_map(|tile| {
+            let id = tile.id?;
+            let row = map.row(id)?;
+            Some((row.name.to_str().unwrap_or_default(), row.bytes))
+        })
+        .collect();
+    assert_eq!(drawn, [("big", 90), ("small", 10)], "biggest first");
+
+    // One level: the walk has finished no folder, so nothing below a row is
+    // drawn and no tile claims a child.
+    assert!(map.tiles.iter().all(|tile| tile.depth == 0));
+    assert_eq!(map.tiles.len(), drawn.len(), "no tile without a row");
+    for tile in &map.tiles {
+        assert!(
+            tile.rect.x >= -0.01
+                && tile.rect.y >= -0.01
+                && tile.rect.right() <= size.w + 0.01
+                && tile.rect.bottom() <= size.h + 0.01,
+            "{:?} is outside the map",
+            tile.rect
+        );
+    }
+}
+
+#[test]
+fn the_walk_relays_the_map_when_the_rows_grow_and_reuses_it_otherwise() {
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    let size = map_size();
+    session.progress(streamed());
+    let first = session
+        .partial_layout(size)
+        .and_then(|map| map.tiles.first().copied())
+        .expect("a tile");
+    let layouts = session.layouts();
+    session.partial_layout(size);
+    assert_eq!(
+        session.layouts(),
+        layouts,
+        "the same rows in the same map are not laid out twice"
+    );
+
+    // The same count again (the walk's tick) is not a new layout either.
+    session.progress(streamed());
+    session.partial_layout(size);
+    assert_eq!(session.layouts(), layouts, "an unchanged count is reused");
+
+    // A row grew: the tiles follow it.
+    let mut grown = streamed();
+    grown.rows[1].bytes = 900;
+    session.progress(grown);
+    let bigger = session
+        .partial_layout(size)
+        .and_then(|map| map.tiles.first().copied())
+        .expect("a tile");
+    assert_eq!(session.layouts(), layouts + 1, "new numbers, new layout");
+    assert!(bigger.rect.w > first.rect.w, "the grown row grew");
+}
+
+#[test]
+fn a_stopped_walk_keeps_its_map_and_a_finished_one_drops_it() -> io::Result<()> {
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    let size = map_size();
+    session.progress(streamed());
+    session.stop();
+    assert!(
+        session.partial_layout(size).is_some(),
+        "what was counted stays on the map"
+    );
+
+    let scratch = Scratch::new("partial-finish")?;
+    sample(scratch.path())?;
+    let mut session = ready(scratch.path())?;
+    assert!(
+        session.partial_layout(size).is_none(),
+        "the finished tree draws the full map"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_panel_says_it_is_measuring_instead_of_nothing_stands_out() -> io::Result<()> {
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    assert_eq!(panel::findings_note(&session), Some(panel::MEASURING_NOTE));
+    session.progress(streamed());
+    assert_eq!(
+        panel::findings_note(&session),
+        Some(panel::MEASURING_NOTE),
+        "rows counted so far are no findings yet"
+    );
+    session.stop();
+    assert_eq!(panel::findings_note(&session), Some(panel::STOPPED_NOTE));
+
+    // A finished walk never shows the note: its findings, or the empty state,
+    // say what it found.
+    let scratch = Scratch::new("panel-note")?;
+    sample(scratch.path())?;
+    let session = ready(scratch.path())?;
+    assert_eq!(panel::findings_note(&session), None);
+    Ok(())
+}
+
+#[test]
+fn a_tick_lays_the_walk_map_out_for_the_size_the_map_measured() {
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    let size = map_size();
+    session.set_map_size(size);
+    session.progress(streamed());
+    // The canvas is only measured when the map's bounds change, and the ticks
+    // of a walk do not change them: the tick itself has to lay the rows out,
+    // or the map stays empty for the whole walk.
+    assert_eq!(session.layouts(), 1, "the tick laid the map out");
+    assert_eq!(
+        session.partial_map.as_ref().map(|map| map.tiles.len()),
+        Some(2),
+        "the rows counted so far are on the map"
+    );
+}

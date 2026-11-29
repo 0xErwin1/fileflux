@@ -513,6 +513,23 @@ Bolt has no treemap. The composition, in the app's own surfaces:
 - **Selection and focus.** Selection is the `--selected-item` wash (tint at 12 %)
   plus a 2 px `--tint` inset edge; the keyboard cursor a 1.5 px ring 3 px inside; hover `--hover`. Three
   different visuals (`treemap_view.rs:56-60`).
+- **Measuring state.** Until the walk ends there is no tree, so the map draws what
+  is counted so far instead of waiting: **one level** of tiles from the streamed
+  rows (`Partial::ranked`, `src/core/usage.rs:538-575`), in the finished map's own
+  geometry — the same 22 px band, 8 px kind swatch, control cut and 3 px gutter — but
+  with no children and no hatch, because nothing below or inside a row is known yet
+  (`treemap.rs` `PartialMap`, `session.rs` `partial_layout`). A grown row takes a
+  bigger tile; a row with no measured bytes yet gets no tile, so the folders the walk
+  has not touched are counted in the text and never drawn. The tile tail folds into
+  `Others` at the same 96-child limit the finished map uses. The map is laid out
+  again only when the counted rows or the map's size change, never on a repaint.
+- **Progress line.** While the walk runs, the column adds an 18 px row between the
+  map and the legend: Bolt's `Progress` bar (`Progress`, 4 px) of the children
+  finished over the children found, with `N of N measured` in mono 12 `--muted`
+  beside it (rule 10: the number never sits on the bar)
+  (`treemap_view.rs` `measuring`, `session.rs` `children_measured`). The footer's
+  status line ends with the same count. The map header says the totals counted
+  **so far** while they are still growing.
 
 ### Findings panel — `src/explorer/usage/panel.rs:45-520`
 
@@ -528,6 +545,15 @@ size, then the one meter of the panel — Bolt's `Progress` bar of the volume in
 4 px, `--progress-track` under a single `--tint` fill (`panel.rs:465-478`) — two mono
 12 `--muted` projection lines, and one full-width primary
 `Review…` button. A trailing `--warning` line for marks elsewhere.
+
+While the walk runs there is nothing to list yet: `Worth a look` shows one line of
+mono 12 `--muted` copy, `Measuring…` — the words the empty list and the Rings hole
+already use — instead of the empty state, and a stopped walk shows
+`Not checked: the walk stopped before it ended.`, because nothing was checked
+(`panel.rs` `findings_note`). `Review…` is enabled only when a mark waits for it; at
+zero marks it is disabled through Bolt's own disabled state (fill and content at
+45 %, `crates/bolt/src/tokens.rs:352`), which is what the panel's `Marked` block
+draws while measuring and before any mark (`panel.rs` `review_ready`).
 
 ### Cleanup table — `src/explorer/usage/cleanup.rs:36-48, 180-460`
 

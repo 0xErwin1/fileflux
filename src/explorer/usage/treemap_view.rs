@@ -28,9 +28,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bolt::controls::Button;
-use bolt::primitives::Chamfer;
+use bolt::primitives::{Chamfer, Progress};
 use bolt::tokens::{ChamferCut, ChromeColors};
-use fileflux::core::classify::{Kind, Reclaim};
+use fileflux::core::classify::{self, Kind, Reclaim};
 use fileflux::core::places::format_bytes;
 use fileflux::core::treemap::{Rect, Size, TileId, Transition, View};
 use gpui::{
@@ -257,7 +257,7 @@ pub(crate) fn render(
     if let Some(tooltip) = tooltip(session, drawn.as_ref(), cx) {
         body = body.child(tooltip);
     }
-    div()
+    let mut column = div()
         .id("explorer-usage-treemap")
         .flex_1()
         .min_w_0()
@@ -267,13 +267,54 @@ pub(crate) fn render(
         .flex_col()
         .gap(px(MAP_GAP))
         .child(header(session, cx))
-        .child(body)
-        .child(legend(cx))
+        .child(body);
+    if let Some(progress) = measuring(session, cx) {
+        column = column.child(progress);
+    }
+    column.child(legend(cx))
+}
+
+/// The line under the map while the walk runs: how many of the folder's
+/// children are done, as Bolt's `Progress` bar with the count in mono beside
+/// it — the same count the status line ends with, because the final total is
+/// not known yet. The tiles that are not drawn yet are what the count is for.
+fn measuring(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui::AnyElement> {
+    let (done, total) = session.children_measured()?;
+    if total == 0 {
+        return None;
+    }
+    let colors = bolt::colors(cx);
+    let share = done as f32 / total as f32;
+    let label = format!("{done} of {total} measured");
+    Some(
+        div()
+            .id("explorer-usage-map-progress")
+            .flex_none()
+            .h(px(LEGEND_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_1().min_w_0().child(
+                Progress::new("explorer-usage-map-progress-bar", share).label(label.clone()),
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(bolt::fonts::editor_family(cx))
+                    .text_size(px(12.0))
+                    .text_color(colors.muted)
+                    .child(label),
+            )
+            .into_any_element(),
+    )
 }
 
 /// The tiles of the cached layout, with the text and the fill they are drawn
 /// with.
 fn drawn_tiles(session: &UsageSession, size: Size, cx: &mut Context<Explorer>) -> Vec<Drawn> {
+    if session.tree().is_none() {
+        return partial_drawn(session, size, cx);
+    }
     let Some(cache) = session
         .treemap
         .as_ref()
@@ -309,6 +350,62 @@ fn drawn_tiles(session: &UsageSession, size: Size, cx: &mut Context<Explorer>) -
             items,
             swatch: kind_fill(kind, tile.depth, cx),
             reclaim: tile.id.and_then(|id| cache.graph.reclaim(id)),
+            others,
+            rect_index: index,
+        });
+    }
+    drawn
+}
+
+/// The tiles of the walk so far: one level, from the rows measured so far,
+/// drawn with the same band, swatch and cut as the finished map. No children
+/// and no hatch: the walk has finished no folder, so nothing below a row and
+/// nothing of its shape is known yet — only how much space it holds.
+fn partial_drawn(session: &UsageSession, size: Size, cx: &mut Context<Explorer>) -> Vec<Drawn> {
+    let Some(map) = session
+        .partial_map
+        .as_ref()
+        .filter(|map| map.stamp.size == size && map.stamp.shown == session.shown)
+    else {
+        return Vec::new();
+    };
+    let mut drawn = Vec::with_capacity(map.tiles.len());
+    for (index, tile) in map.tiles.iter().enumerate() {
+        let (name, bytes, items, kind, others) = match tile.kind {
+            fileflux::core::treemap::Kind::Folder | fileflux::core::treemap::Kind::File => {
+                let Some(row) = tile.id.and_then(|id| map.row(id)) else {
+                    continue;
+                };
+                let kind = if row.is_folder {
+                    classify::kind_of_folder_name(&row.name).unwrap_or_default()
+                } else {
+                    classify::kind_of_file_name(&row.name)
+                };
+                (
+                    row.name.to_string_lossy().into_owned(),
+                    row.bytes,
+                    row.items,
+                    kind,
+                    None,
+                )
+            }
+            fileflux::core::treemap::Kind::Others { count, bytes } => (
+                "Others".to_owned(),
+                bytes,
+                count as u64,
+                Kind::Other,
+                Some(count),
+            ),
+        };
+        drawn.push(Drawn {
+            id: tile.id,
+            rect: tile.rect,
+            band: tile.depth == 0,
+            name,
+            bytes,
+            items,
+            swatch: kind_fill(kind, tile.depth, cx),
+            reclaim: None,
             others,
             rect_index: index,
         });
@@ -386,14 +483,22 @@ fn header(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
         || session.shown.to_string_lossy().into_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let meta = match session.shown_folder() {
-        Some(show) => format!(
+    let meta = match (session.shown_folder(), session.summary()) {
+        (Some(show), _) => format!(
             "{} \u{b7} {} \u{b7} {}",
             session.shown.to_string_lossy(),
             format_bytes(show.bytes),
             items_label(show.items)
         ),
-        None => session.shown.to_string_lossy().into_owned(),
+        // While the walk runs the totals are still growing, so they are said
+        // to be so far rather than left out.
+        (None, Some(counted)) => format!(
+            "{} \u{b7} {} \u{b7} {} so far",
+            session.shown.to_string_lossy(),
+            format_bytes(counted.bytes),
+            items_label(counted.items)
+        ),
+        (None, None) => session.shown.to_string_lossy().into_owned(),
     };
     let chip = Button::new("explorer-usage-map-up", "Up a level")
         .inline()

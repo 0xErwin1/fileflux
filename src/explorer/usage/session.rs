@@ -114,6 +114,8 @@ pub(crate) struct UsageSession {
     pub(crate) volume_total: Option<u64>,
     /// The treemap's cached layout: rebuilt only when its key changes.
     pub(crate) treemap: Option<TreemapCache>,
+    /// The one-level map the walk draws from the rows counted so far.
+    pub(crate) partial_map: Option<super::treemap::PartialMap>,
     /// Counts the layouts computed, so a test can tell a reuse from a rebuild.
     layouts: u64,
     /// The map's pan and zoom, applied when painting.
@@ -197,6 +199,7 @@ impl UsageSession {
             volume: None,
             volume_total: None,
             treemap: None,
+            partial_map: None,
             layouts: 0,
             view: View::IDENTITY,
             map_size: None,
@@ -254,9 +257,33 @@ impl UsageSession {
 
     /// The streamed totals of the running walk.
     pub(crate) fn progress(&mut self, partial: Partial) {
-        if matches!(self.phase, Phase::Walking(_)) {
+        if let Phase::Walking(current) = &self.phase {
+            if *current != partial {
+                // The rows grew: the map's one level of tiles is laid out from
+                // them again (see [`Self::partial_layout`]).
+                self.partial_map = None;
+            }
             self.phase = Phase::Walking(partial);
+        } else {
+            return;
         }
+        // The map is measured once, when its bounds change, and a tick does not
+        // change them: laying the rows out here is what makes the tiles grow
+        // with the count instead of staying empty for the whole walk.
+        if let Some(size) = self.map_size {
+            self.partial_layout(size);
+        }
+    }
+
+    /// How many of the folder's children the walk has finished, of how many it
+    /// has found: the progress line under the map and the status line both
+    /// say it.
+    pub(crate) fn children_measured(&self) -> Option<(usize, usize)> {
+        let Phase::Walking(partial) = &self.phase else {
+            return None;
+        };
+        let done = partial.rows.iter().filter(|row| row.done).count();
+        Some((done, partial.rows.len()))
     }
 
     /// The walk finished: the tree replaces the streamed totals, the findings
@@ -265,6 +292,7 @@ impl UsageSession {
     pub(crate) fn finish(&mut self, tree: UsageTree) {
         self.phase = Phase::Ready(Arc::new(tree));
         self.treemap = None;
+        self.partial_map = None;
         self.view = View::IDENTITY;
         self.hover_tile = None;
         self.refresh_chart();
@@ -549,13 +577,8 @@ impl UsageSession {
     /// how many children are done because the final total is not known yet.
     pub(crate) fn status_line(&self) -> String {
         let mut text = self.status_text();
-        if self.is_walking() {
-            let rows = self.rows();
-            let done = rows.iter().filter(|row| !row.pending).count();
-            text.push_str(&format!(
-                " \u{b7} {done} of {} children measured",
-                rows.len()
-            ));
+        if let Some((done, total)) = self.children_measured() {
+            text.push_str(&format!(" \u{b7} {done} of {total} children measured"));
         }
         text
     }
@@ -741,6 +764,12 @@ impl UsageSession {
         self.marks.summary(self.volume.as_ref())
     }
 
+    /// Whether there is anything for Review… to act on: a mark on the analysed
+    /// volume. A button with nothing behind it is disabled (the panel's rule).
+    pub(crate) fn review_ready(&self) -> bool {
+        self.marked_summary().count > 0
+    }
+
     /// The free space now and after removing the marks of this volume.
     pub(crate) fn projection(&self) -> Projection {
         self.marks
@@ -780,6 +809,32 @@ impl UsageSession {
     /// The map's size, as the last frame measured it.
     pub(crate) fn map_size(&self) -> Size {
         self.map_size.unwrap_or(Size::new(640.0, 480.0))
+    }
+
+    /// The one-level map of the walk so far, laid out again only when the rows
+    /// counted or the map's size changed. `None` once the tree exists.
+    pub(crate) fn partial_layout(&mut self, size: Size) -> Option<&super::treemap::PartialMap> {
+        let Self {
+            phase,
+            partial_map,
+            shown,
+            layouts,
+            ..
+        } = self;
+        let partial = match phase {
+            Phase::Walking(partial) | Phase::Stopped(partial) => partial,
+            _ => return None,
+        };
+        // A newer count drops the map when it arrives (`progress`), so the
+        // stamp only has the folder and the size to compare.
+        let current = partial_map
+            .as_ref()
+            .is_some_and(|map| map.stamp.size == size && map.stamp.shown == *shown);
+        if !current {
+            *layouts += 1;
+            *partial_map = Some(super::treemap::PartialMap::new(partial, shown, size));
+        }
+        partial_map.as_ref()
     }
 
     /// Records the map's measured size; `true` when it changed.
