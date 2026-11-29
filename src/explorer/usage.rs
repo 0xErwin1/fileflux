@@ -24,6 +24,7 @@ pub(crate) mod panel;
 pub(crate) mod review;
 pub(crate) mod rings;
 pub(crate) mod session;
+pub(crate) mod tip;
 pub(crate) mod treemap;
 pub(crate) mod treemap_paint;
 pub(crate) mod treemap_view;
@@ -713,8 +714,9 @@ impl Explorer {
         }
     }
 
-    /// A press on the map: select the tile, enter a folder on a double click,
-    /// open an item's menu on the right press, and start a pan.
+    /// A press on the map: start a pan from wherever it lands, select the
+    /// node under it, enter a folder on a double click, open an item's menu
+    /// on the right press.
     pub(crate) fn usage_map_press(
         &mut self,
         bounds: gpui::Bounds<Pixels>,
@@ -726,31 +728,23 @@ impl Explorer {
             f32::from(event.position.x - bounds.origin.x),
             f32::from(event.position.y - bounds.origin.y),
         );
+        let left = event.button == gpui::MouseButton::Left;
+        // The pan starts wherever the press lands; only a node answers the
+        // click (an `Others` tile or a gap selects nothing).
         let hit = {
-            let Some(session) = self.tab().usage.as_ref() else {
+            let Some(session) = self.tab_mut().usage.as_mut() else {
                 return;
             };
-            let view = session.view;
-            let Some(cache) = session.treemap.as_ref() else {
-                return;
-            };
-            cache.at(&view, pointer).map(|tile| {
-                let path = cache.graph.path_of(tile);
-                let folder = cache.graph.is_folder(tile);
-                (path, folder)
-            })
-        };
-        let Some((path, _folder)) = hit else {
-            return;
+            session.press_map(pointer, left)
         };
         self.entries_focus().focus(window, cx);
+        let Some(path) = hit else {
+            return;
+        };
         match event.button {
             gpui::MouseButton::Right => self.open_usage_menu(event.position, &path, window, cx),
             gpui::MouseButton::Left => {
-                self.usage_click(path.clone(), event.click_count, window, cx);
-                if let Some(session) = self.tab_mut().usage.as_mut() {
-                    session.begin_pan(pointer);
-                }
+                self.usage_click(path, event.click_count, window, cx);
             }
             _ => {}
         }

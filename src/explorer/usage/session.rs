@@ -373,6 +373,9 @@ impl UsageSession {
         self.hover_tile = None;
         self.view = View::IDENTITY;
         self.anim = None;
+        // A drag that began on the folder just left must not carry its old
+        // view over to this one.
+        self.pan = None;
         self.refresh_chart();
     }
 
@@ -909,7 +912,13 @@ impl UsageSession {
             }
         }
         if ascend {
-            return WheelAction::Ascend;
+            // The analysis root has nothing above it to zoom out to: leaving
+            // the view is Up's job, never a wheel's.
+            return if self.up_target().is_some() {
+                WheelAction::Ascend
+            } else {
+                WheelAction::Redraw
+            };
         }
         if let Some(view) = zoom {
             self.view = view;
@@ -947,9 +956,14 @@ impl UsageSession {
     pub(crate) fn hover_map(&mut self, pointer: Option<(f32, f32)>, size: Size) -> bool {
         let view = self.view;
         let next = pointer.and_then(|pointer| {
-            let cache = self.treemap_layout(size)?;
-            let tile = cache.at(&view, pointer)?;
-            Some(TreemapHover { tile, at: pointer })
+            // The finished map when there is one, the walk's partial map
+            // while it runs: both answer what is under the pointer.
+            let under = if self.tree().is_some() {
+                self.treemap_layout(size)?.under(&view, pointer)?
+            } else {
+                self.partial_map.as_ref()?.under(&view, pointer)?
+            };
+            Some(TreemapHover { under, at: pointer })
         });
         match (&self.hover_tile, &next) {
             (None, None) => false,
@@ -986,6 +1000,21 @@ impl UsageSession {
     /// Drops a finished animation and keeps the view it settled on.
     pub(crate) fn settle_animation(&mut self) {
         self.anim = None;
+    }
+
+    /// A press at `pointer` inside the map: the path of the node under it,
+    /// `None` over an `Others` tile or anywhere no node is. A left press
+    /// starts a drag-pan wherever it lands, so the map moves from any point
+    /// of it, not only from a tile that answers a click.
+    pub(crate) fn press_map(&mut self, pointer: (f32, f32), left: bool) -> Option<PathBuf> {
+        if left {
+            self.begin_pan(pointer);
+        }
+        let view = self.view;
+        let cache = self.treemap.as_ref()?;
+        cache
+            .at(&view, pointer)
+            .map(|tile| cache.graph.path_of(tile))
     }
 
     /// Records where a drag over the map started.

@@ -19,6 +19,7 @@ use fileflux::core::places::format_bytes;
 use gpui::{Context, IntoElement, ParentElement, Styled, WeakEntity, div, prelude::*, px};
 use gpui_component::scroll::ScrollableElement as _;
 
+use super::tip::FullText as _;
 use crate::explorer::icon;
 use crate::explorer::view::Explorer;
 
@@ -60,6 +61,13 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
                 .border_color(colors.row_divider)
                 .child(
                     div()
+                        .full_text(
+                            gpui::ElementId::Name(
+                                format!("explorer-usage-review-path-{}", session.relative(path))
+                                    .into(),
+                            ),
+                            session.relative(path),
+                        )
                         .flex_1()
                         .min_w_0()
                         .truncate()

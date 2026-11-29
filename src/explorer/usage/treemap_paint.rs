@@ -31,6 +31,12 @@ use gpui::{
 const STRIP: f32 = 2.0;
 const BAND_PAD: f32 = 6.0;
 const BAND_GAP: f32 = 8.0;
+/// The line height of a band's text.
+const BAND_LINE: f32 = 18.0;
+/// The zone a pinned band's text keeps clear of labels: the band's 22 px.
+const BAND_ZONE: f32 = 22.0;
+/// How many lines down a label pinned to the map's edge may look for room.
+const PIN_SHIFTS: u32 = 4;
 /// The narrowest tile that keeps the size in its band.
 const SIZE_MIN_WIDTH: f32 = 110.0;
 /// A chained label: one 14 px line, 5 px in and 3 px down from the tile's top
@@ -207,6 +213,9 @@ fn mix(top: Hsla, bottom: Hsla, share: f32) -> Hsla {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Marks {
     pub(crate) hovered: Option<TileId>,
+    /// The `Others` tile the pointer is on, by its place in the layout: it
+    /// has no node to name.
+    pub(crate) hovered_others: Option<usize>,
     pub(crate) selected: Option<TileId>,
     /// The tile the keyboard is on, outlined inside the selection.
     pub(crate) cursor: Option<TileId>,
@@ -592,6 +601,11 @@ fn paint_marks(
     {
         window.paint_quad(gpui::fill(on_screen(tile), palette.hover));
     }
+    if let Some(others) = marks.hovered_others
+        && let Some(tile) = mosaic.tiles.get(others)
+    {
+        window.paint_quad(gpui::fill(on_screen(tile), palette.hover));
+    }
     for tile in &mosaic.tiles {
         let selected = is_marked(tile, marks.selected);
         let cursor = is_marked(tile, marks.cursor);
@@ -805,7 +819,16 @@ pub(crate) fn plan_text(
         let Some(name) = name_of(tile) else {
             continue;
         };
-        let wide = rect.2 - rect.0 - 1.0;
+        // The band follows the part of its tile that is on screen, so a tile
+        // zoomed past the map's edge keeps its name where it can be read.
+        let left = rect.0.max(0.0);
+        let top = rect.1.max(0.0);
+        let right = (rect.2 - 1.0).min(width);
+        let bottom = rect.3 - 1.0;
+        let wide = right - left;
+        if top + STRIP + 1.0 + BAND_LINE > bottom.min(height) {
+            continue;
+        }
         let size = (wide >= SIZE_MIN_WIDTH).then(|| format_bytes(bytes_of(tile)));
         let size_width = size
             .as_ref()
@@ -819,18 +842,18 @@ pub(crate) fn plan_text(
         ) else {
             continue;
         };
-        let y = rect.1 + STRIP + 1.0;
+        let y = top + STRIP + 1.0;
         out.push(Text {
             face: Face::BandName,
             text: name,
-            x: rect.0 + BAND_PAD,
+            x: left + BAND_PAD,
             y,
         });
         if let (Some(size), Some(size_width)) = (size, size_width) {
             out.push(Text {
                 face: Face::BandSize,
                 text: size,
-                x: rect.0 + wide - BAND_PAD - size_width,
+                x: left + wide - BAND_PAD - size_width,
                 y,
             });
         }
@@ -842,6 +865,9 @@ pub(crate) fn plan_text(
         index: usize,
         row: u32,
         labelled: bool,
+        /// The screen y below which the labels of this tile's subtree go: the
+        /// bottom of its top-level ancestor's pinned band.
+        floor: f32,
     }
     let mut stack: Vec<Open> = Vec::new();
     let mut placed = Grid::default();
@@ -858,11 +884,26 @@ pub(crate) fn plan_text(
         });
         let rect = snap(view, tile.rect);
         let mut labelled = false;
+        // Under a top-level band the labels start below the band's name,
+        // wherever the band is pinned to.
+        let floor = if tile.depth == 0 {
+            if tile.header.is_some() && band_fits(tile.rect, options, 0) {
+                rect.1.max(0.0) + BAND_ZONE
+            } else {
+                0.0
+            }
+        } else {
+            stack.last().map_or(0.0, |parent| parent.floor)
+        };
         if tile.depth >= 1 && !outside(rect, width, height) {
             // The label has to fit inside the tile and inside its biggest
             // child, the one in the same corner.
-            let mut right = rect.2 - 1.0;
-            let mut bottom = rect.3 - 1.0;
+            // The label sits in the corner of the part of the tile that is on
+            // screen: a big tile zoomed past the map's edge keeps its label.
+            let left = rect.0.max(0.0);
+            let top = rect.1.max(0.0);
+            let mut right = (rect.2 - 1.0).min(width);
+            let mut bottom = (rect.3 - 1.0).min(height);
             if tile.header.is_some()
                 && let Some(first) = tiles.get(index + 1)
             {
@@ -870,12 +911,18 @@ pub(crate) fn plan_text(
                 right = right.min(child.2 - 1.0);
                 bottom = bottom.min(child.3 - 1.0);
             }
-            let x = rect.0 + PAD_X;
-            let y = rect.1 + PAD_Y + row as f32 * LINE;
+            let x = left + PAD_X;
+            let first = top.max(floor) + PAD_Y + row as f32 * LINE;
             let room = right - x - PAD_X;
-            if y + LINE <= bottom
-                && y >= 0.0
-                && room >= 6.0
+            // A tile whose own corner is off screen is pinned to the map's
+            // edge, where the labels of the tiles around it are pinned too:
+            // it takes the next free line instead of giving its label up.
+            let shifts = if rect.0 < 0.0 || rect.1 < 0.0 {
+                PIN_SHIFTS
+            } else {
+                1
+            };
+            if room >= 6.0
                 && let Some(name) = name_of(tile)
             {
                 let name_width = measure.width(Face::Name, &name);
@@ -890,8 +937,15 @@ pub(crate) fn plan_text(
                             size = Some((text, name_width + LABEL_GAP));
                         }
                     }
-                    let area = (x, y, x + taken.ceil() + 2.0, y + LINE);
-                    if !placed.collides(area) {
+                    for shift in 0..shifts {
+                        let y = first + shift as f32 * LINE;
+                        if y + LINE > bottom {
+                            break;
+                        }
+                        let area = (x, y, x + taken.ceil() + 2.0, y + LINE);
+                        if placed.collides(area) {
+                            continue;
+                        }
                         placed.insert(area);
                         out.push(Text {
                             face: Face::Name,
@@ -908,6 +962,7 @@ pub(crate) fn plan_text(
                             });
                         }
                         labelled = true;
+                        break;
                     }
                 }
             }
@@ -917,6 +972,7 @@ pub(crate) fn plan_text(
             index,
             row,
             labelled,
+            floor,
         });
     }
     out
@@ -1200,6 +1256,158 @@ mod tests {
         let sizes = only(&out, Face::Size);
         assert_eq!(sizes.len(), 3);
         assert_eq!(sizes[0].x, 5.0 + 8.0 * 6.0 + 8.0);
+    }
+
+    /// Zoomed so the tiles' tops and left edges are far off screen.
+    fn zoomed(tiles: &[Tile], names: &Names, extent: (f32, f32)) -> Vec<Text> {
+        let view = View {
+            scale: 4.0,
+            origin_x: 100.0,
+            origin_y: 100.0,
+        };
+        plan_text(tiles, &options(), &view, extent, names, &mut Fixed)
+    }
+
+    #[test]
+    fn a_band_is_pinned_to_the_visible_part_of_its_tile() {
+        // On screen the tile spans x -400..400 and y -400..200 in a 400 x 300
+        // map: its own corner is off screen, so the band stays at the map's.
+        let names = Names(vec![("Videos", 1_500_000_000)]);
+        let tiles = [tile(
+            Some(0),
+            0,
+            Rect::new(0.0, 0.0, 200.0, 150.0),
+            Some(22.0),
+        )];
+        let out = zoomed(&tiles, &names, (400.0, 300.0));
+        let name = &only(&out, Face::BandName)[0];
+        assert_eq!(name.text, "Videos");
+        assert_eq!((name.x, name.y), (6.0, 3.0));
+        let size = &only(&out, Face::BandSize)[0];
+        // Right aligned to the visible edge, not to the tile's (x = 400 - 1).
+        let width = format_bytes(1_500_000_000).chars().count() as f32 * 6.0;
+        assert!((size.x + width - (399.0 - 6.0)).abs() < 0.01, "{}", size.x);
+    }
+
+    #[test]
+    fn a_band_slides_no_lower_than_its_tile_ends() {
+        // Only 12 px of the tile are left on screen: the 18 px band is not
+        // drawn in a tile that cannot hold it.
+        let names = Names(vec![("Videos", 1)]);
+        let tiles = [tile(
+            Some(0),
+            0,
+            Rect::new(0.0, 0.0, 200.0, 150.0),
+            Some(22.0),
+        )];
+        let out = zoomed(&tiles, &names, (400.0, 300.0));
+        assert!(!only(&out, Face::BandName).is_empty());
+        let view = View {
+            scale: 4.0,
+            origin_x: 100.0,
+            origin_y: 147.0,
+        };
+        let out = plan_text(
+            &tiles,
+            &options(),
+            &view,
+            (400.0, 300.0),
+            &names,
+            &mut Fixed,
+        );
+        assert!(only(&out, Face::BandName).is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_chained_label_keeps_to_the_visible_corner_of_a_big_tile() {
+        let names = Names(vec![
+            ("dev", 3_000),
+            ("personal", 2_000_000),
+            ("Rust", 1_500_000),
+        ]);
+        let tiles = [
+            tile(Some(0), 0, Rect::new(0.0, 0.0, 200.0, 150.0), Some(22.0)),
+            tile(Some(1), 1, Rect::new(0.0, 22.0, 200.0, 128.0), Some(0.0)),
+            tile(Some(2), 2, Rect::new(0.0, 22.0, 150.0, 100.0), None),
+        ];
+        let out = zoomed(&tiles, &names, (400.0, 300.0));
+        let rows: Vec<(String, f32, f32)> = only(&out, Face::Name)
+            .iter()
+            .map(|text| (text.text.clone(), text.x, text.y))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("personal".to_owned(), 5.0, 25.0),
+                ("Rust".to_owned(), 5.0, 39.0),
+            ],
+            "the chain starts at the top left of what is visible, under the band"
+        );
+        let band = &only(&out, Face::BandName)[0];
+        assert!(
+            rows.iter().all(|(_, _, y)| *y >= band.y + 18.0),
+            "no label lands on the pinned band"
+        );
+    }
+
+    #[test]
+    fn a_pinned_label_takes_the_next_free_line_instead_of_vanishing() {
+        // Two big tiles, the second starting under the first one's label, both zoomed past the top edge: their
+        // labels are both pinned to the map's top, and the first one is long
+        // enough to run under the second's.
+        let names = Names(vec![
+            ("dev", 1),
+            ("a-folder-with-a-rather-long-name", 9_000_000),
+            ("feature-worktree", 8_000_000),
+        ]);
+        let tiles = [
+            tile(Some(0), 0, Rect::new(0.0, 0.0, 300.0, 150.0), Some(22.0)),
+            tile(Some(1), 1, Rect::new(0.0, 22.0, 150.0, 128.0), None),
+            tile(Some(2), 1, Rect::new(30.0, 22.0, 150.0, 128.0), None),
+        ];
+        let view = View {
+            scale: 2.0,
+            origin_x: 0.0,
+            origin_y: 40.0,
+        };
+        let out = plan_text(
+            &tiles,
+            &options(),
+            &view,
+            (600.0, 300.0),
+            &names,
+            &mut Fixed,
+        );
+        let rows: Vec<(String, f32)> = only(&out, Face::Name)
+            .iter()
+            .map(|text| (text.text.clone(), text.y))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[1].1 > rows[0].1, "the second drops a line: {rows:?}");
+    }
+
+    #[test]
+    fn a_label_off_the_bottom_of_its_tile_is_not_pinned_over_the_next() {
+        // The tile ends 8 px into the map: a 14 px label does not fit.
+        let names = Names(vec![("dev", 3_000), ("personal", 2_000_000)]);
+        let tiles = [
+            tile(Some(0), 0, Rect::new(0.0, 0.0, 200.0, 150.0), Some(22.0)),
+            tile(Some(1), 1, Rect::new(0.0, 22.0, 200.0, 128.0), None),
+        ];
+        let view = View {
+            scale: 1.0,
+            origin_x: 0.0,
+            origin_y: 150.0 - 8.0 + 0.0,
+        };
+        let out = plan_text(
+            &tiles,
+            &options(),
+            &view,
+            (400.0, 300.0),
+            &names,
+            &mut Fixed,
+        );
+        assert!(only(&out, Face::Name).is_empty(), "{out:?}");
     }
 
     #[test]

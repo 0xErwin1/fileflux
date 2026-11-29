@@ -31,7 +31,8 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use super::session::UsageSession;
-use super::treemap::TreemapHover;
+use super::tip::FullText as _;
+use super::treemap::{TreemapHover, Under};
 use super::treemap_paint::{self, Marks, Mosaic, Palette, hatch_stripes};
 use crate::explorer::view::Explorer;
 
@@ -50,15 +51,16 @@ const SCROLL_NOTCH: f32 = 40.0;
 pub(crate) const ANIMATION: Duration = Duration::from_millis(140);
 /// The hatch of the legend's swatch: the tile's, at 8 px.
 const HATCH_ALPHA: f32 = 0.10;
-/// The kinds the legend names, in the design's order: the ladder's hues, then
-/// "no kind".
-const LEGEND_KINDS: [Kind; 6] = [
-    Kind::Code,
-    Kind::Cache,
-    Kind::Toolchain,
-    Kind::Git,
-    Kind::Media,
-    Kind::Other,
+/// The swatches the legend names, in the design's order: the ladder's hues,
+/// then "no kind". Build output and caches share one hue, so they share one
+/// swatch, "Cache & build".
+const LEGEND: [(Kind, &str); 6] = [
+    (Kind::Code, "Code"),
+    (Kind::Cache, "Cache & build"),
+    (Kind::Toolchain, "Toolchains"),
+    (Kind::Git, "Git"),
+    (Kind::Media, "Media"),
+    (Kind::Other, "Other"),
 ];
 
 /// One region change being animated: where it started and where the same
@@ -150,7 +152,11 @@ pub(crate) fn render(
         .unwrap_or(session.view);
     let mosaic = mosaic_of(session, size);
     let marks = Marks {
-        hovered: session.hover_tile.map(|hover| hover.tile),
+        hovered: session.hover_tile.and_then(|hover| hover.tile()),
+        hovered_others: session.hover_tile.and_then(|hover| match hover.under {
+            Under::Others { index, .. } => Some(index),
+            Under::Tile(_) => None,
+        }),
         selected: session.selected_tile(),
         cursor: session.selected_tile(),
     };
@@ -301,7 +307,10 @@ fn header(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
         .gap(px(10.0))
         .child(
             div()
+                .full_text("explorer-usage-map-header-name", name.clone())
                 .flex_none()
+                .max_w(px(220.0))
+                .truncate()
                 .text_size(px(10.5))
                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                 .text_color(colors.muted)
@@ -309,6 +318,7 @@ fn header(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
         )
         .child(
             div()
+                .full_text("explorer-usage-map-header-meta", meta.clone())
                 .flex_1()
                 .min_w_0()
                 .truncate()
@@ -344,7 +354,7 @@ fn legend(cx: &mut Context<Explorer>) -> gpui::AnyElement {
         .gap(px(16.0))
         .text_size(px(12.0))
         .text_color(colors.muted);
-    for kind in LEGEND_KINDS {
+    for (kind, label) in LEGEND {
         row = row.child(
             div()
                 .flex_none()
@@ -358,7 +368,7 @@ fn legend(cx: &mut Context<Explorer>) -> gpui::AnyElement {
                         .h(px(8.0))
                         .bg(kind_fill(kind, 1, cx)),
                 )
-                .child(kind.label()),
+                .child(label),
         );
     }
     // The legend's swatch is the tile's hatch at 8 px: the same stripe
@@ -471,21 +481,38 @@ fn listen(weak: &WeakEntity<Explorer>, bounds: Bounds<Pixels>, window: &mut Wind
     });
 }
 
-/// The tooltip of the hovered tile: its name, size, share of the drawn folder,
-/// its item count and, when it can go, why. The same facts the chart's tooltip
-/// shows.
+/// The hover card of what is under the pointer: its name, size, share of the
+/// drawn folder, its item count and, when it can go, why. An `Others` tile
+/// says what it folds: how many entries, and their bytes. The name is set
+/// whole (it wraps), because the card is gone the moment the pointer moves
+/// onto it, so there is nothing to hover for a tooltip.
 fn tooltip(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui::AnyElement> {
     let colors = bolt::colors(cx);
     let hover: TreemapHover = session.hover_tile?;
-    let cache = session.treemap.as_ref()?;
-    let graph = &cache.graph;
-    let (name, bytes, items) = (
-        graph.name(hover.tile),
-        graph.size(hover.tile),
-        graph.items(hover.tile),
+    let finished = session
+        .treemap
+        .as_ref()
+        .filter(|_| session.tree().is_some());
+    let (name, bytes, items, reclaim): (String, u64, u64, Option<Reclaim>) = match hover.under {
+        Under::Others { count, bytes, .. } => ("Others".to_owned(), bytes, count as u64, None),
+        Under::Tile(id) => match finished {
+            Some(cache) => (
+                cache.graph.name(id),
+                cache.graph.size(id),
+                cache.graph.items(id),
+                cache.graph.reclaim(id),
+            ),
+            None => {
+                let (name, bytes, _) = session.partial_map.as_ref()?.card(id)?;
+                (name, bytes, 0, None)
+            }
+        },
+    };
+    let others = matches!(hover.under, Under::Others { .. });
+    let total = session.shown_folder().map_or_else(
+        || session.summary().map_or(0, |counted| counted.bytes),
+        |show| show.bytes,
     );
-    let reclaim: Option<Reclaim> = graph.reclaim(hover.tile);
-    let total = session.shown_folder().map_or(0, |show| show.bytes);
     let share = if total == 0 {
         0.0
     } else {
@@ -504,14 +531,19 @@ fn tooltip(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui::A
         .bg(colors.raised)
         .border_1()
         .border_color(colors.line)
-        .child(div().text_color(colors.strong).truncate().child(name))
+        .child(div().text_color(colors.strong).child(name))
         .child(
             div()
                 .text_color(colors.muted)
                 .child(format!("{} \u{b7} {share:.1}%", format_bytes(bytes))),
         );
     if items > 0 {
-        card = card.child(div().text_color(colors.muted).child(items_label(items)));
+        let line = if others {
+            format!("{items} smaller items folded")
+        } else {
+            items_label(items)
+        };
+        card = card.child(div().text_color(colors.muted).child(line));
     }
     if let Some(reclaim) = reclaim {
         card = card.child(div().text_color(colors.muted).child(reclaim.label()));

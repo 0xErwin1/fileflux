@@ -492,6 +492,27 @@ o'clock and run clockwise; the selected slice is 15 % lighter. List: 40 px heade
 6 px `--line` bar with a `--info` fill, numbers mono 12 right-aligned, selected row
 `--selected-row` + 2 px bar, 14 px chevron and 14 px folder glyph, folder name 13 px.
 
+### Tooltip — `gpui_component::tooltip::Tooltip`, `src/explorer/toolbar.rs:462`, `src/explorer/tabstrip.rs:322`
+
+The app has one tooltip: gpui-component's `Tooltip::new(text)` attached with
+`.tooltip(|window, cx| Tooltip::new(text.clone()).build(window, cx))` on a stateful
+element (it needs an id). It is plain text on the popover surface (`--popover` fill,
+`--popover-foreground`, 1 px `--line` border, medium shadow, 12 px margin from the
+element), the same one the toolbar buttons, the tab strip, the sidebar rows and the
+permissions matrix already show. Nothing about it is drawn per screen.
+
+- **Rule: any text that can be cut shows its whole self on hover.** Every element that
+  truncates (`.truncate()`, an ellipsis, a column narrower than its text) carries the
+  tooltip with the full, uncut string — a path as the full relative path, a name as
+  the whole name, a line as the whole line. A text that always fits has none.
+- **In the disk usage view** that is: the Selection block's path and name, a finding's
+  line and path, a Cleanup row's path and hint, the Review dialog's rows, the footer's
+  status line, the ranked list's name column, and the treemap column header's name and
+  path/size line (`src/explorer/usage/tip.rs`, `FullText::full_text`, the one helper
+  that gives the element its id and the tooltip).
+- **The treemap's hover card is not this tooltip.** It follows the pointer over a tile
+  (see Treemap, Hover card) and sets its name whole, wrapped, so it never truncates.
+
 ### Treemap — derived, `src/explorer/usage/treemap_paint.rs`, `treemap_view.rs`, `treemap.rs`
 
 Bolt has no treemap, and a treemap is not a stack of panels: on a real home (880 GB,
@@ -500,6 +521,13 @@ empty boxes and a kind shown as an 8 px swatch left the map grey on grey
 (`odd/tasks/usage-treemap.md` S9). The pattern is flat tiles filled by kind, after
 disktree's map but built from this file's tokens only.
 
+- **Legend.** One swatch per hue, in this order: `Code` (info), `Cache & build`
+  (warning), `Toolchains` (success), `Git` (muted), `Media` (danger), `Other` (none),
+  then the hatched swatch `Regenerable`. Build output and caches share the warning
+  hue, so they share **one** swatch, `Cache & build`; there is no separate `Build`
+  entry. A file whose extension names no category takes the kind of its folder, and a
+  folder named only by a generic name (`deps`) inside build output or a cache stays that
+  kind, so the `.rlib`, `.rmeta` and `.o` files of a `target` are drawn in its hue.
 - **Ground.** The map column is `--background` with 14 px padding; a 24 px header row
   (the folder's name 10.5 / 800 uppercase `--muted`, then the mono path, size and item
   count, and an inline `Up a level`) and an 18 px legend row sit above and below it. The
@@ -536,6 +564,13 @@ disktree's map but built from this file's tokens only.
   colour texture, never an empty box with a label-less frame. The size is
   `--foreground`, not `--muted`: `--muted` measures 1.7 : 1 on the step-3 warning and
   success fills (2.2 : 1 on info 3) against 3.3–4.3 : 1 for `--foreground`.
+- **Labels stay on the visible part of their tile.** The band and the chain are placed
+  against the part of the tile that is on screen — the tile clipped to the map — not at
+  its own corner: a tile zoomed past the map's edge keeps its name at the map's top and
+  left, the way a sticky header does, clamped so the label never leaves its tile (a
+  tile with less than a label's height left on screen shows none). The label's room is
+  the visible width, so a big zoomed folder never loses its name because its corner is
+  off screen.
 - **Down to a minimum tile, not a fixed depth.** A folder is laid out as far as its
   area allows: it opens while the area left for its children is at least 6 × 6 px.
   Children thinner than **3 px**, and the tail past 96 children, fold into one
@@ -543,7 +578,15 @@ disktree's map but built from this file's tokens only.
   below it are Others as well. A tile either has drawn children or is a filled leaf.
 - **Others.** The neutral `--kind-none` fill at its depth, no tint, no ring, no strip
   colour of its own, and the label `Others` (with its size) only if it fits. It is never
-  drawn as selected: Others has no selection state.
+  drawn as selected: Others has no selection state. It does answer the pointer: the
+  hover wash and the hover card say `Others`, its size and share, and how many smaller
+  items it folds (`N smaller items folded`). A click on it selects nothing and never
+  drills (it is no folder), but it still starts a pan.
+- **Hover card.** The deepest tile under the pointer, Others and the walk's partial map
+  included, gets the hover wash and a card 12 px off the pointer: `--raised`, 1 px
+  `--line`, 8 px padding, up to 240 px wide — the name (`--strong`, wrapped whole), the
+  size and its share of the drawn folder (`--muted`), the item count and, when the
+  space can be had back, the reason.
 - **Reclaimable hatch.** Diagonal 1 px `--hatch-line` lines, 7 px step, painted **over
   the fill** of the topmost reclaimable tile — the whole tile, its children included —
   and under the labels. Independent of kind; the legend names it. One path per hatched
@@ -557,7 +600,11 @@ disktree's map but built from this file's tokens only.
   it sideways; **Ctrl + wheel** and the **pinch** zoom toward the pointer, with the
   same rules as before — magnify until the folder under the pointer fills the map,
   the next step enters it, and zooming out at the fit scale goes up one level
-  (animated; a pinch takes one level per gesture). A **drag** pans too. At the fit
+  (animated; a pinch takes one level per gesture) — except at the analysis root, which
+  has no level above it inside the view: there Ctrl + wheel at the fit scale does
+  nothing, and leaving the view stays Up's job. A **drag** pans too, and it starts from
+  **any press inside the map** — on a tile, on an Others tile or on a gap — so no part
+  of the map refuses the gesture; only a tile also answers the click. At the fit
   scale the whole map is in view, so scroll has nothing to pan and does nothing; it
   never leaves a margin past the map's edge. Nothing in the pattern is drawn for
   this: no scrollbar, no hint text, no extra control, because the legend and the

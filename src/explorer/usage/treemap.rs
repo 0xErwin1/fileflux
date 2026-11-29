@@ -89,12 +89,53 @@ pub(crate) enum WheelAction {
     Ascend,
 }
 
+/// What is under the pointer in the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Under {
+    /// A folder or file, by its node.
+    Tile(TileId),
+    /// A folder's `Others` tile: it stands for no node, only for `count`
+    /// entries and their `bytes`. `index` is its place in the layout.
+    Others {
+        index: usize,
+        count: usize,
+        bytes: u64,
+    },
+}
+
 /// The pointer over the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TreemapHover {
-    pub(crate) tile: TileId,
+    pub(crate) under: Under,
     /// The pointer, relative to the map's top left corner.
     pub(crate) at: (f32, f32),
+}
+
+impl TreemapHover {
+    /// The node under the pointer, `None` over an `Others` tile.
+    pub(crate) const fn tile(&self) -> Option<TileId> {
+        match self.under {
+            Under::Tile(id) => Some(id),
+            Under::Others { .. } => None,
+        }
+    }
+}
+
+/// What is under `pointer` (map pixels) among `tiles`: the deepest tile wins,
+/// and an `Others` tile answers with what it folds.
+pub(crate) fn under(tiles: &[Tile], view: &View, pointer: (f32, f32)) -> Option<Under> {
+    let (x, y) = view.unproject(pointer);
+    let index = tiles.iter().rposition(|tile| tile.rect.contains(x, y))?;
+    let tile = tiles.get(index)?;
+    match (tile.id, tile.kind) {
+        (Some(id), _) => Some(Under::Tile(id)),
+        (None, treemap::Kind::Others { count, bytes }) => Some(Under::Others {
+            index,
+            count,
+            bytes,
+        }),
+        (None, _) => None,
+    }
 }
 
 /// The treemap column's header: which folder is drawn, and its totals.
@@ -121,7 +162,6 @@ pub(crate) struct PartialStamp {
 pub(crate) struct PartialMap {
     pub(crate) stamp: PartialStamp,
     pub(crate) mosaic: Rc<Mosaic>,
-    #[cfg(test)]
     text: Rc<PartialText>,
 }
 
@@ -188,12 +228,26 @@ impl PartialMap {
                 size,
             },
             mosaic: Rc::new(mosaic),
-            #[cfg(test)]
             text,
         }
     }
 
-    #[cfg(test)]
+    /// What is under `pointer` (map pixels).
+    pub(crate) fn under(&self, view: &View, pointer: (f32, f32)) -> Option<Under> {
+        under(self.tiles(), view, pointer)
+    }
+
+    /// The name and bytes of a measured row, for the hover card.
+    pub(crate) fn card(&self, id: TileId) -> Option<(String, u64, bool)> {
+        self.text.row(id).map(|row| {
+            (
+                row.name.to_string_lossy().into_owned(),
+                row.bytes,
+                row.is_folder,
+            )
+        })
+    }
+
     pub(crate) fn tiles(&self) -> &[Tile] {
         self.mosaic.tiles()
     }
@@ -347,6 +401,11 @@ impl TreemapCache {
     pub(crate) fn at(&self, view: &View, pointer: (f32, f32)) -> Option<TileId> {
         let (x, y) = view.unproject(pointer);
         treemap::hit(self.tiles(), x, y).and_then(|tile| tile.id)
+    }
+
+    /// What is under `pointer`: a node, or an `Others` tile and what it folds.
+    pub(crate) fn under(&self, view: &View, pointer: (f32, f32)) -> Option<Under> {
+        under(self.tiles(), view, pointer)
     }
 
     /// The layout rectangle of a tile, in base pixels.

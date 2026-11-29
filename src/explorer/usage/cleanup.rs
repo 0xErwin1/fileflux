@@ -31,6 +31,7 @@ use gpui_component::ActiveTheme;
 use gpui_component::scroll::ScrollableElement as _;
 
 use super::session::UsageSession;
+use super::tip::FullText as _;
 use crate::explorer::util::format_modified;
 use crate::explorer::view::Explorer;
 
@@ -357,6 +358,12 @@ pub(crate) fn render(
                 )
                 .child(
                     div()
+                        .full_text(
+                            gpui::ElementId::Name(
+                                format!("explorer-usage-cleanup-path-{relative}").into(),
+                            ),
+                            relative.clone(),
+                        )
                         .flex_1()
                         .min_w_0()
                         .px(px(CELL_PADDING))
@@ -368,10 +375,16 @@ pub(crate) fn render(
                         } else {
                             colors.foreground
                         })
-                        .child(relative),
+                        .child(relative.clone()),
                 )
                 .child(
                     div()
+                        .full_text(
+                            gpui::ElementId::Name(
+                                format!("explorer-usage-cleanup-hint-{relative}").into(),
+                            ),
+                            folder.hint.clone(),
+                        )
                         .flex_none()
                         .w(px(HINT_WIDTH))
                         .px(px(CELL_PADDING))

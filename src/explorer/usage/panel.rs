@@ -28,6 +28,7 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use super::session::{Phase, UsageSession};
+use super::tip::FullText as _;
 use super::treemap_view::kind_fill;
 use crate::explorer::icon;
 use crate::explorer::util::format_modified;
@@ -165,7 +166,7 @@ pub(crate) fn selection(
         .find(|row| row.path == path && row.is_real())?;
     Some(Selection {
         path: path.to_path_buf(),
-        kind: classify::kind_of_file_name(&row.name),
+        kind: classify::kind_of_file(&row.name, classify::kind(tree, parent)),
         name: row.name.to_string_lossy().into_owned(),
         bytes: row.bytes,
         share: share(row.bytes),
@@ -260,6 +261,10 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
         .child(section("Selection", cx))
         .child(
             div()
+                .full_text(
+                    "explorer-usage-panel-selection-path",
+                    session.relative(&facts.path),
+                )
                 .font_family(mono.clone())
                 .text_size(px(12.0))
                 .line_height(px(PATH_LINE))
@@ -275,6 +280,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                 .line_height(px(NAME_LINE))
                 .child(
                     div()
+                        .full_text("explorer-usage-panel-selection-name", facts.name.clone())
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -448,6 +454,13 @@ fn findings_block(
                                 .line_height(px(TEXT_LINE))
                                 .child(
                                     div()
+                                        .full_text(
+                                            gpui::ElementId::Name(
+                                                format!("explorer-usage-finding-line-{relative}")
+                                                    .into(),
+                                            ),
+                                            found.line.clone(),
+                                        )
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
@@ -466,6 +479,12 @@ fn findings_block(
                         )
                         .child(
                             div()
+                                .full_text(
+                                    gpui::ElementId::Name(
+                                        format!("explorer-usage-finding-path-{relative}").into(),
+                                    ),
+                                    relative.clone(),
+                                )
                                 .font_family(mono.clone())
                                 .text_size(px(12.0))
                                 .line_height(px(TEXT_LINE))

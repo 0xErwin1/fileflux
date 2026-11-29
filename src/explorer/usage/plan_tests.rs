@@ -15,6 +15,7 @@ use fileflux::core::usage_chart;
 use super::tests::{Scratch, ready, sample, tree_of};
 use super::*;
 use crate::explorer::usage::marks::Volume;
+use crate::explorer::usage::treemap::Under;
 
 // --- marks and the projection -------------------------------------------------
 
@@ -238,6 +239,32 @@ fn one_wheel_notch_zooms_toward_the_pointer_then_enters_the_folder() -> io::Resu
 }
 
 #[test]
+fn zooming_out_at_the_analysis_root_never_leaves_the_view() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-wheel-floor")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    assert_eq!(session.up_target(), None, "the root has no parent inside");
+    assert_eq!(
+        session.treemap_wheel((10.0, 10.0), -1.0, size),
+        WheelAction::Redraw
+    );
+    assert_eq!(session.view, TreemapView::IDENTITY);
+    assert_eq!(session.shown, root);
+    // Zoomed in a little, the notches out still only zoom, to the floor.
+    session.view = TreemapView::IDENTITY.at_scale((400.0, 300.0), 2.0);
+    for _ in 0..40 {
+        assert_eq!(
+            session.treemap_wheel((400.0, 300.0), -1.0, size),
+            WheelAction::Redraw
+        );
+    }
+    assert!((session.view.scale - 1.0).abs() < 1e-3);
+    Ok(())
+}
+
+#[test]
 fn scrolling_pans_a_zoomed_map_and_does_nothing_at_the_fit_scale() -> io::Result<()> {
     let scratch = Scratch::new("treemap-scroll")?;
     let root = scratch.path();
@@ -292,10 +319,10 @@ fn scrolling_pans_a_zoomed_map_and_does_nothing_at_the_fit_scale() -> io::Result
     };
     session.view = start;
     session.hover_map(Some(pointer), size);
-    let before = session.hover_tile.map(|hover| hover.tile);
+    let before = session.hover_tile.and_then(|hover| hover.tile());
     assert!(before.is_some(), "a tile is under the pointer");
     session.treemap_scroll(-1_000.0, -1_000.0, size);
-    let after = session.hover_tile.map(|hover| hover.tile);
+    let after = session.hover_tile.and_then(|hover| hover.tile());
     let under = {
         let view = session.view;
         let cache = session
@@ -306,6 +333,99 @@ fn scrolling_pans_a_zoomed_map_and_does_nothing_at_the_fit_scale() -> io::Result
     };
     assert_ne!(before, under, "the scroll moved another tile under it");
     assert_eq!(after, under, "the hover is what is under the pointer now");
+    Ok(())
+}
+
+#[test]
+fn a_press_anywhere_in_the_map_starts_the_pan_and_only_a_node_answers() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-press")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.treemap_layout(size);
+    session.view = TreemapView::IDENTITY.at_scale((400.0, 300.0), 2.0);
+
+    // A press on a node answers with its path and starts the pan.
+    let node = session.press_map((400.0, 300.0), true);
+    assert!(node.is_some(), "a tile is under the middle");
+    assert!(session.pan.is_some());
+    session.end_pan();
+
+    // A press where no node is: no path, and the pan starts all the same.
+    // (-5, -5) is outside every tile at the fit scale.
+    session.view = TreemapView::IDENTITY;
+    let start = session.view;
+    assert_eq!(session.press_map((-5.0, -5.0), true), None);
+    assert_eq!(session.pan, Some((start, (-5.0, -5.0))));
+    session.end_pan();
+    // Zoomed, the same press pans: the map follows the drag.
+    session.view = TreemapView::IDENTITY.at_scale((400.0, 300.0), 2.0);
+    session.press_map((300.0, 300.0), true);
+    let zoomed = session.view;
+    assert!(
+        session.drag_to((340.0, 330.0), size),
+        "the map follows the drag"
+    );
+    assert!(session.view != zoomed);
+    session.end_pan();
+
+    // The right button never pans, and a view change drops a drag in flight.
+    assert!(session.press_map((400.0, 300.0), false).is_some());
+    assert!(session.pan.is_none());
+    session.press_map((400.0, 300.0), true);
+    session.show(&root.join("a"));
+    assert!(session.pan.is_none(), "another folder ends the drag");
+    Ok(())
+}
+
+#[test]
+fn the_others_tile_is_found_under_the_pointer_with_what_it_folds() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-others")?;
+    let root = scratch.path();
+    for index in 0..130 {
+        let dir = root.join(format!("d{index:03}"));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("f.bin"), vec![1u8; 4096 + index])?;
+    }
+    let mut session = ready(root)?;
+    let size = map_size();
+    let view = session.view;
+    let cache = session
+        .treemap_layout(size)
+        .ok_or_else(|| io::Error::other("no layout"))?;
+    let (rect, count, bytes) = cache
+        .tiles()
+        .iter()
+        .find_map(|tile| match tile.kind {
+            fileflux::core::treemap::Kind::Others { count, bytes } => {
+                Some((tile.rect, count, bytes))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| io::Error::other("no Others tile"))?;
+    let pointer = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    assert_eq!(cache.at(&view, pointer), None, "it names no node");
+    match cache.under(&view, pointer) {
+        Some(Under::Others {
+            count: found,
+            bytes: folded,
+            ..
+        }) => {
+            assert_eq!((found, folded), (count, bytes));
+            assert!(count >= 130 - 96, "the tail beyond the 96 drawn");
+        }
+        other => return Err(io::Error::other(format!("{other:?}"))),
+    }
+    // Hovering it is a hover, and a press on it selects nothing.
+    session.hover_map(Some(pointer), size);
+    assert!(matches!(
+        session.hover_tile.map(|hover| hover.under),
+        Some(Under::Others { .. })
+    ));
+    assert_eq!(session.press_map(pointer, true), None);
+    assert!(session.selected.is_none());
+    assert!(session.pan.is_some(), "the press still starts a pan");
     Ok(())
 }
 

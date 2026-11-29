@@ -26,6 +26,7 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use super::icon;
+use super::usage::tip::FullText as _;
 use super::usage::{self, ChartKind, ShownKind, ShownRow, TabPage, UsageSession};
 use super::view::{ENTRIES_CONTEXT, Explorer};
 
@@ -332,6 +333,7 @@ fn status(
     footer
         .child(
             div()
+                .full_text("explorer-usage-footer-text", text.clone())
                 .flex_1()
                 .min_w_0()
                 .truncate()
@@ -627,6 +629,13 @@ fn render_row(
                 .child(row_glyph(row.kind, glyph, glyph_color))
                 .child(
                     div()
+                        .full_text(
+                            gpui::ElementId::Name(
+                                format!("explorer-usage-name-{}", row.path.to_string_lossy())
+                                    .into(),
+                            ),
+                            name.clone(),
+                        )
                         .flex_1()
                         .min_w_0()
                         .truncate()
