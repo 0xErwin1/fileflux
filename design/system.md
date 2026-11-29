@@ -88,6 +88,52 @@ Rules: a selected row is the wash **plus** a 2 px `--tint` bar on its leading ed
 (`composites/list_row.rs:22-40`), never a filled row. Folder glyphs are `--info`;
 `--tint` is focus and selection only; `--accent` is a fill, never text.
 
+#### Mixed surfaces
+
+These are derived values, each the output of a formula this file already states,
+rounded to 8-bit sRGB (Bolt mixes in `Rgba`; `crates/bolt/src/controls/button.rs:440-520`).
+A screen that needs a mix not listed here adds its row first; it never writes the
+literal inline.
+
+| Token | Value | Derivation |
+|---|---|---|
+| `--danger-14` | `rgba(255,107,94,.14)` | `--danger` at 14 %: `Button::danger` rest fill and text (`crates/bolt/src/controls/button.rs:130-165, 440-520`) |
+| `--danger-22` | `rgba(255,107,94,.22)` | `--danger` at 22 %: the danger button's hover fill |
+| `--tint-14` | `rgba(157,177,255,.14)` | `--tint` at 14 %: selected secondary/ghost button fill, the highlighted menu row (`crates/bolt/src/composites/menu_popup.rs`) |
+| `--info-14` | `rgba(110,168,255,.14)` | `--info` at 14 %: the selected permission option (`src/explorer/permissions.rs:717-870`) |
+| `--hatch-line` | `rgba(247,244,247,.10)` | `--strong` at 10 %: the reclaimable hatch stroke (`src/explorer/usage/treemap_view.rs:79, 512-576`) |
+
+Rings ladder: `src/core/usage_chart.rs:334-420` — hue `0.600 + 0.015 × ladder`,
+saturation `.78`, lightness `.66 − .07 × branch step − .05 × (ring − 1)`, clamped
+`.28–.70`. These are the three first top-level branches of the first ring, the
+ones `design/refined-usage/01` names in its legend; the app computes every other
+slice from the same formula.
+
+| Token | Value | Derivation |
+|---|---|---|
+| `--ring-branch-1` | `#659BEC` | hue `.600`, lightness `.66` |
+| `--ring-branch-2` | `#4586E8` | hue `.600`, lightness `.59` |
+| `--ring-branch-3` | `#2572E4` | hue `.600`, lightness `.52` |
+
+Kind swatch ladder: the Treemap pattern mixes a kind's semantic colour over
+`--panel` at 24 / 34 / 46 % by depth (`src/explorer/usage/treemap_view.rs:81-88,
+512-536`); `--kind-none` mixes `--line-2` over `--raised` instead and carries no
+hue. Step 1 is 24 %, step 2 is 34 %, step 3 is 46 %. `design/refined-usage/05`
+draws these rows.
+
+| Token | Value | Derivation |
+|---|---|---|
+| `--kind-info-1` | `#27344C` | Code/Documents at step 1 |
+| `--kind-info-2` | `#304363` | Code/Documents at step 2 |
+| `--kind-warning-1` | `#493A1D` | Cache/Build/Archives at step 1 |
+| `--kind-warning-2` | `#614C21` | Cache/Build/Archives at step 2 |
+| `--kind-warning-3` | `#7E6126` | Cache/Build/Archives at step 3 |
+| `--kind-success-1` | `#2A4135` | Toolchain at step 1 |
+| `--kind-muted-1` | `#2E2C32` | Git/Synced at step 1 |
+| `--kind-danger-1` | `#492525` | Media at step 1 |
+| `--kind-danger-2` | `#612E2C` | Media at step 2 |
+| `--kind-none-1` | `#211E25` | `--line-2` over `--raised` at step 1 |
+
 ### Typography
 
 Faces (`crates/bolt/src/typography.rs:23-32`): **Archivo** for interface text, **Archivo Expanded**
@@ -602,3 +648,4 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `usage-status` | Disk usage subbar and footer (app pattern) |
 | `usage-subbar` | Disk usage subbar (app pattern) |
 | `warning-line` | Findings panel: estimate warning |
+| `window-shell` | Window shell (app pattern) |

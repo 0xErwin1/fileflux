@@ -29,6 +29,8 @@ cargo build --release --locked
 
 CI runs fmt, clippy `-D warnings`, tests and a release build, and a nightly build publishes binaries. GUI checks are not part of CI: if you changed the UI, say how you checked it (see [native GUI checks](docs/development.md#native-gui-checks)).
 
+`cargo test` also checks the `design/` artboards against `design/system.md`: components, colour literals and font families must all be documented there (see [the checks](docs/development.md#checks) for what the guard enforces).
+
 ## Commits and pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `test:`, `chore:`, with an optional scope (`fix(trash): …`). Describe the change in the imperative: `fix: keep a navigation over a stale tab refresh`.
