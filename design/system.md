@@ -101,6 +101,7 @@ literal inline.
 | `--danger-22` | `rgba(255,107,94,.22)` | `--danger` at 22 %: the danger button's hover fill |
 | `--tint-14` | `rgba(157,177,255,.14)` | `--tint` at 14 %: selected secondary/ghost button fill, the highlighted menu row (`crates/bolt/src/composites/menu_popup.rs`) |
 | `--info-14` | `rgba(110,168,255,.14)` | `--info` at 14 %: the selected permission option (`src/explorer/permissions.rs:717-870`) |
+| `--progress-track` | `rgba(157,177,255,.25)` | `--tint` at 25 %: the `Progress` track, `Feedback::PROGRESS_TRACK_ALPHA` (`crates/bolt/src/tokens.rs:930`) |
 | `--hatch-line` | `rgba(247,244,247,.10)` | `--strong` at 10 %: the reclaimable hatch stroke (`src/explorer/usage/treemap_view.rs:79, 512-576`) |
 
 Rings ladder: `src/core/usage_chart.rs:334-420` — hue `0.600 + 0.015 × ladder`,
@@ -129,6 +130,7 @@ draws these rows.
 | `--kind-warning-2` | `#614C21` | Cache/Build/Archives at step 2 |
 | `--kind-warning-3` | `#7E6126` | Cache/Build/Archives at step 3 |
 | `--kind-success-1` | `#2A4135` | Toolchain at step 1 |
+| `--kind-success-3` | `#416F54` | Toolchain at step 3 (`design/refined-usage/05` draws a `node_modules` tile three levels deep) |
 | `--kind-muted-1` | `#2E2C32` | Git/Synced at step 1 |
 | `--kind-danger-1` | `#492525` | Media at step 1 |
 | `--kind-danger-2` | `#612E2C` | Media at step 2 |
@@ -241,14 +243,18 @@ ring (unchecked). Label: 13 px, 10 px gap, vertically centred. Disabled: ring, f
 label fade; the label moves to muted. **There is no mixed state.** A group that needs
 one is `GroupCheckbox` below.
 
-### GroupCheckbox — derived, `src/explorer/usage/cleanup.rs:465-514`
+### GroupCheckbox — derived, `src/explorer/usage/cleanup.rs:476-514`
 
 A cleanup group can be partly marked, and Bolt's `Checkbox` cannot draw that. The
-derived box is Bolt's geometry and nothing else: 16 px, `--line-2` 1 px ring at rest,
-`--tint` border plus `--selected-item` wash when on, a 1.5 px `--tint` dash when mixed,
-a `--tint` check when on. It is not a new component style; it is the mixed state Bolt
-omits. Artboards draw this derived box; the app's current square box without the
-chamfer is a deviation to correct in the UI task.
+box is Bolt's `Checkbox` box and nothing else — 16 px, cut `KEYCAP`
+(`crates/bolt/src/tokens.rs:434-438`) — and **off** and **on** are exactly Bolt's two
+states: off is the inset 1.5 px `--line-2` (`theme.input`) ring, on is the `--accent`
+(`theme.primary`) fill with the 12 px check in `--on-accent` (`theme.primary_foreground`)
+(`crates/bolt/src/controls/checkbox.rs:100-150`). **Mixed** — the state Bolt omits — adds
+the `--tint` wash at 12 % (`--selected-item`), a 1 px `--tint` ring and a 1.5 px `--tint`
+dash, the three values `src/explorer/usage/cleanup.rs:473, 503-513` draws. It is not a new
+component style; the app draws this box at `src/explorer/usage/cleanup.rs:483-514` and
+artboard 06 draws it too.
 
 ### Text field and search field — `controls::input`, `controls::search_field`
 
@@ -278,9 +284,11 @@ Mono 10.5/14, 6 px horizontal and 2 px vertical padding, cut 4, `--line` border,
 
 ### Progress — `primitives::Progress` (`crates/bolt/src/primitives/loading_state.rs:188-260`)
 
-A 4 px track (`crates/bolt/src/tokens.rs:928`) of `--tint` at 25 % with a `--tint` fill. One tint, no
-second colour. Clamped 0–1, announced as a progress indicator. Always labelled in
-mono beside it.
+A 4 px track (`crates/bolt/src/tokens.rs:928`) of `--progress-track` — `--tint` at 25 %
+(`tokens.rs:930`) — with a `--tint` fill, square ends (`Radii::SM` is 0 px in the default
+style, `crates/bolt/src/tokens.rs:81-90`). One tint, no second colour. Clamped 0–1 and
+announced as a progress indicator; the label it takes is announced, not drawn, so its
+numbers go in mono beside it, never on the bar (rule 10).
 
 ### StatusChip — `composites::StatusChip` (`crates/bolt/src/composites/status_chip/mod.rs`)
 
@@ -358,16 +366,27 @@ document island, then the 38 px status bar at the bottom of the same column
 `--island-edge`. Content is 13 px `--foreground`, 8 px gaps
 (`IslandMetrics::GAP`). Components: `Island`, `StatusChip`, `Button`.
 
+### Section label — `src/explorer/sidebar.rs:145-158`
+
+The app has **one** section label. 11 px / 400 in the interface face, sentence case, no
+tracking, `--muted`. It is **not** Bolt's `Text::Label` (Archivo Expanded 800, 11 px,
+uppercase, 0.14em tracking): the app's only uppercase label is the treemap column's own
+header name (10.5 / 800, `src/explorer/usage/treemap_view.rs:413-419`), which is a column
+header documented in the Treemap pattern, not a section label. The sidebar sets the
+section label 24 px above and 8 px below its list, 16 px inside the island
+(`sidebar.rs:146-157`); the findings panel draws the same label for `Selection`,
+`Worth a look` and `Marked` inside its own 14 px padding and 14 px gaps
+(`src/explorer/usage/panel.rs:208-222`, 11 px / 400 on an 18 px line). This is the
+label for every artboard heading that is not a title or a table header.
+
 ### Sidebar — `src/explorer/sidebar.rs:86-112`
 
 290 px default (range 200–600, `src/core/settings.rs:58`), resizable through a 6 px
 handle in the gutter (`sidebar.rs:1124-1135`). Inside, in order:
 
 - Header: 48 px row, 14 px inset, one 30×30 ghost icon button (`sidebar.rs:166-186`).
-- Section label: 11 px, 500, `--muted`, sentence case, 24 px above and 8 px below, 16 px
-  inset (`sidebar.rs:146-157`). This is the app's own label style; it does **not** use
-  `Text::Label` (uppercase, Archivo Expanded) and no uppercase label appears in the
-  sidebar.
+- Section label: the Section label pattern, 24 px above and 8 px below, 16 px inset
+  (`sidebar.rs:146-157`).
 - Nav row: `ListRow` with the 2 px bar, minimum height 26, 16 px side padding, 8 px gap,
   15 px glyph (`--muted`, `--tint` when active), 13 px label, `--strong` when active
   (`sidebar.rs:894-960, 1018-1060`).
@@ -474,9 +493,14 @@ Bolt has no treemap. The composition, in the app's own surfaces:
   count, and an inline `Up a level`) and an 18 px legend row sit above and below it
   (`treemap_view.rs:42-45, 352-380`).
 - **Tile.** Every tile is a `--panel` surface with a 1 px `--line` hairline, cut 6 for
-  the top level and 4 deeper (the two documented control cuts), and a 3 px
-  `--background` gutter on every side, so the map reads as nested panels floating on
-  the field (`treemap_view.rs:47-63`). No tile is a bare coloured rectangle.
+  the top level and 4 deeper (the two documented control cuts). The layout insets every
+  child **5 px per side** (`padding` and `padding_outer`,
+  `src/explorer/usage/treemap.rs:129-140`), and each tile then paints a **3 px
+  `--background` gutter outward** from its own rectangle
+  (`src/explorer/usage/treemap_view.rs:59, 592-600, 640-643`). Two siblings' surfaces
+  therefore stand **4 px apart** (5 + 5 − 3 − 3) over the parent's panel, a child sits
+  2 px inside its parent's edge, and the map's own edge keeps 2 px. No tile is a bare
+  coloured rectangle.
 - **Kind swatch, not a fill.** The kind is an **8 px swatch** at the start of the
   tile's 22 px header row, followed by the name (13 / 600 `--strong`) and its size
   (mono 12, right); a deeper tile keeps a 16 px mono 12 row with the same swatch
@@ -492,16 +516,17 @@ Bolt has no treemap. The composition, in the app's own surfaces:
 
 ### Findings panel — `src/explorer/usage/panel.rs:45-520`
 
-320 px, 14 px padding, 14 px gaps, 1 px `--line` on its left. Section label: 10.5 px /
-800 `--muted`, sentence case (`panel.rs:196-204`) — the app's panel label, not Bolt's
-uppercase `Label`. Selection block: relative path mono 12 `--muted`, name 13/600
+320 px, 14 px padding, 14 px gaps, 1 px `--line` on its left. Section label: the
+Section label pattern, sentence case 11 px / 400 `--muted`, for `Selection`,
+`Worth a look` and `Marked`. Selection block: relative path mono 12 `--muted`, name 13/600
 `--strong` with an 8 px kind swatch and 12 px kind label, size mono 16/500 `--strong`
 beside `N% of the analysis` mono 12 `--muted`, then 12 px facts 4 px apart (term muted,
 value mono right). Findings: rows with a Bolt `Checkbox` (16 px keycap box), title 12
 `--muted` and size mono 12 `--strong`, path mono 12 `--foreground`, 6 px vertical
 padding, `--row-divider` bottom. Marked block: `N folders` with mono 12 `--strong`
-size, a **3 px** meter (`--line` track, `--info` used and `--success` marked,
-`panel.rs:455-470`), two mono 12 `--muted` projection lines, and one full-width primary
+size, then the one meter of the panel — Bolt's `Progress` bar of the volume in use:
+4 px, `--progress-track` under a single `--tint` fill (`panel.rs:465-478`) — two mono
+12 `--muted` projection lines, and one full-width primary
 `Review…` button. A trailing `--warning` line for marks elsewhere.
 
 ### Cleanup table — `src/explorer/usage/cleanup.rs:36-48, 180-460`
@@ -541,9 +566,9 @@ section headings 11 px uppercase `--muted`, 1 px separators. Disabled rows at 45
    a soft `--danger` fill at 14 % with `--danger` text, never a solid red block.
 5. Data that must align (sizes, dates, counts, paths) is JetBrains Mono; prose is
    Archivo.
-6. Uppercase Archivo Expanded is Bolt's `Text::Label` role. The fileflux sidebar and
-   usage panel labels are 11 px / 10.5 px sentence-case `--muted`; neither is
-   uppercase.
+6. Uppercase Archivo Expanded is Bolt's `Text::Label` role; Bolt uses it for menu section
+   headings. The app draws it itself in one place, the treemap column header. Every
+   section label is the Section label pattern — 11 px / 400, sentence case, `--muted`.
 7. Icons are the bundled lucide set: 24 viewBox, stroke 2, `currentColor`, sized per
    component (13–16 px in controls, 14–15 px in rows).
 8. Density is the library's: 28 px rows, 30 px controls, 8 px gaps. A screen that needs
@@ -604,7 +629,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `kind-swatch` | Treemap (derived pattern): kind swatch |
 | `list` | Explorer entries: grid and compact (app pattern) |
 | `list-row` | ListRow (component) / Explorer entries: compact row |
-| `meter` | Findings panel: marked meter |
+| `meter` | Findings panel: the marked block's `Progress` meter |
 | `modal` | Modal (component) |
 | `modal-body` | Modal (component): body |
 | `modal-footer` | Modal (component): footer |
@@ -612,7 +637,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `nav-row` | ListRow + Sidebar nav row |
 | `panel-block` | Findings panel: block |
 | `panel-marked-block` | Findings panel: marked block and meter |
-| `panel-section-label` | Findings panel: section label |
+| `panel-section-label` | Section label (app pattern) |
 | `permission-cell` | Details panel: permission choice cell / Allow executing |
 | `permission-grid` | Details panel: permissions matrix header |
 | `permission-row` | Details panel: permission class row |
@@ -627,7 +652,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `select-trigger` | Select trigger (component) |
 | `share-bar` | Ranked list and Rings chart (app pattern): share bar |
 | `sidebar` | Sidebar (app pattern) |
-| `sidebar-section-label` | Sidebar (app pattern): section label |
+| `sidebar-section-label` | Section label (app pattern): the sidebar's 24/8 margins and 16 px inset |
 | `status-bar` | Status bar (app pattern) |
 | `status-chip` | StatusChip (component) |
 | `subbar` | Explorer subbar (app pattern) |

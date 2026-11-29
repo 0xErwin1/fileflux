@@ -19,6 +19,7 @@
   --tint:#9DB1FF; --accent:#2B45B8; --accent-hover:#3451C8; --accent-pressed:#1F3389;
   --selected-row:rgba(157,177,255,.07); --selected-item:rgba(157,177,255,.12);
   --overlay:rgba(5,5,7,.62); --on-accent:#fff;
+  --progress-track:rgba(157,177,255,.25);
   --ui:Archivo,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
   --hatch:repeating-linear-gradient(45deg,rgba(247,244,247,.10) 0 1px,transparent 1px 7px);
 }
@@ -107,7 +108,7 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 .btn:hover{background:var(--line)}
 .btn.ghost{background:none}
 .btn.ghost:hover{background:var(--raised)}
-.btn.primary{background:var(--accent);color:var(--on-accent)}
+.btn.primary{background:var(--accent);color:var(--on-accent)}.btn[disabled]{opacity:.45;cursor:default;pointer-events:none}
 .btn.primary:hover{background:var(--accent-hover)}
 .btn.danger{background:rgba(255,107,94,.14);color:var(--danger)}
 .btn.danger:hover{background:rgba(255,107,94,.22)}
@@ -267,7 +268,9 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
 /* findings panel */
 .panel{width:320px;flex:0 0 320px;padding:14px;display:flex;flex-direction:column;gap:14px;
   min-height:0;overflow:hidden}
-.plabel{font:800 10.5px/14px var(--ui);color:var(--muted);flex:0 0 auto}
+/* The app's one section label: 11 px / 400 sentence case, --muted (design/system.md
+   > Section label). Not Bolt's uppercase Text::Label. */
+.plabel{font:400 11px/18px var(--ui);color:var(--muted);flex:0 0 auto}
 .pblock{display:flex;flex-direction:column;gap:8px;flex:0 0 auto;min-width:0}
 .pblock .path{font:400 12px/16px var(--mono);color:var(--muted);overflow:hidden;
   white-space:nowrap;text-overflow:ellipsis}
@@ -298,8 +301,10 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
   border-top:1px solid var(--line);margin-top:auto}
 .marked .counts{display:flex;font:400 12px/16px var(--ui);color:var(--muted)}
 .marked .counts b{margin-left:auto;font:500 12px/16px var(--mono);color:var(--strong)}
-.meter3{height:3px;background:var(--line)}
-.meter3 i{display:block;height:100%;background:var(--info)}
+/* Bolt's Progress meter: a 4 px track of tint at 25 %, one tint fill (design/system.md
+   > Progress). The numbers go beside it, never on it. */
+.progress{height:4px;background:var(--progress-track);flex:0 0 auto}
+.progress i{display:block;height:100%;background:var(--tint)}
 .marked .proj{font:400 12px/16px var(--mono);color:var(--muted)}
 .warnline{display:flex;align-items:center;gap:6px;font:400 11px/16px var(--mono);color:var(--warning)}
 
@@ -420,10 +425,10 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
       <span class="meta">/tmp/ff-fixture2-OwhZJE/home · 193 MB · 21 items</span>
       <button class="btn inline" aria-disabled="true" data-component="button-secondary"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>Up a level</button>
     </div>
-    <div class="map" id="tm-map" data-component="treemap"><div class="tile-t d1" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#27344C" data-component="kind-swatch"></i><span class="nm">work</span><span class="sz">76.6 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:9.0px;top:30.0px;width:500.4px;height:306.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#304363" data-component="kind-swatch"></i><span class="nm">atlas</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:14.0px;top:50.0px;width:484.5px;height:281.6px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">node_modules</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d1" style="left:4.0px;top:341.6px;width:515.0px;height:264.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#492525" data-component="kind-swatch"></i><span class="nm">Pictures</span><span class="sz">60 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:9.0px;top:367.6px;width:505.0px;height:233.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#612E2C" data-component="kind-swatch"></i><span class="nm">holiday.raw</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d1" style="left:519.0px;top:4.0px;width:213.0px;height:586.0px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#493A1D" data-component="kind-swatch"></i><span class="nm">.cache</span><span class="sz">55 MB</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d2" style="left:524.0px;top:30.0px;width:203.0px;height:302.7px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">pip</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:529.0px;top:50.0px;width:193.0px;height:277.7px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">wheel.whl</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:524.0px;top:332.7px;width:203.0px;height:252.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">uv</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d3" style="left:529.0px;top:352.7px;width:193.0px;height:227.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">archive.bin</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="sel-wash" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-selection-wash"></div><div class="sel-edge" style="left:4.0px;top:4.0px;width:515.0px;height:337.6px" data-component="treemap-selection-edge"></div></div>
+    <div class="map" id="tm-map" data-component="treemap"><div class="tile-t d1" style="left:5.0px;top:5.0px;width:510.6px;height:332.1px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#27344C" data-component="kind-swatch"></i><span class="nm">work</span><span class="sz">76.6 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:10.0px;top:32.0px;width:496.0px;height:300.1px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#304363" data-component="kind-swatch"></i><span class="nm">atlas</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:15.0px;top:53.0px;width:480.0px;height:274.1px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#416F54" data-component="kind-swatch"></i><span class="nm">node_modules</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d1" style="left:5.0px;top:347.1px;width:510.6px;height:257.9px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#492525" data-component="kind-swatch"></i><span class="nm">Pictures</span><span class="sz">60 MB</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:10.0px;top:374.1px;width:500.6px;height:225.9px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#612E2C" data-component="kind-swatch"></i><span class="nm">holiday.raw</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d1" style="left:525.6px;top:5.0px;width:205.4px;height:583.8px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#493A1D" data-component="kind-swatch"></i><span class="nm">.cache</span><span class="sz">55 MB</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d2" style="left:530.6px;top:32.0px;width:195.4px;height:296.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">pip</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d3" style="left:535.6px;top:53.0px;width:185.4px;height:270.4px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">wheel.whl</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="tile-t d2" style="left:530.6px;top:338.4px;width:195.4px;height:245.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#614C21" data-component="kind-swatch"></i><span class="nm">uv</span></div><div class="area" data-component="treemap-tile-body"><div class="hatch-overlay" data-component="treemap-tile-hatch"></div></div></div><div class="tile-t d3" style="left:535.6px;top:359.4px;width:185.4px;height:219.3px" data-component="treemap-tile"><div class="band" data-component="treemap-tile-band"><i class="kswatch" style="background:#7E6126" data-component="kind-swatch"></i><span class="nm">archive.bin</span></div><div class="area" data-component="treemap-tile-body"></div></div><div class="sel-wash" style="left:5.0px;top:5.0px;width:510.6px;height:332.1px" data-component="treemap-selection-wash"></div><div class="sel-edge" style="left:5.0px;top:5.0px;width:510.6px;height:332.1px" data-component="treemap-selection-edge"></div></div>
 <script>
 (function () {
-  var TREE = [{"n":"work","b":76615680,"k":"Code","c":[{"n":"atlas","b":75911168,"k":"Code","c":[{"n":"node_modules","b":75001856,"k":"Cache","c":[{"n":"bundle.js","b":75001856,"k":"Code","c":[]}]},{"n":"src","b":901120,"k":"Code","c":[{"n":"index.ts","b":901120,"k":"Code","c":[]}]},{"n":"Cargo.toml","b":4096,"k":"Code","c":[]},{"n":"package.json","b":4096,"k":"Code","c":[]}]},{"n":"fileflux","b":700416,"k":"Code","c":[{"n":"src","b":700416,"k":"Code","c":[{"n":"main.rs","b":700416,"k":"Code","c":[]}]},{"n":"Cargo.toml","b":4096,"k":"Other","c":[]}]}]},{"n":"Pictures","b":60002304,"k":"Media","c":[{"n":"holiday.raw","b":60002304,"k":"Media","c":[]}]},{"n":".cache","b":55005184,"k":"Cache","c":[{"n":"pip","b":30003200,"k":"Cache","c":[{"n":"wheel.whl","b":30003200,"k":"Cache","c":[]}]},{"n":"uv","b":25001984,"k":"Cache","c":[{"n":"archive.bin","b":25001984,"k":"Cache","c":[]}]}]},{"n":"notes","b":1503232,"k":"Other","c":[{"n":"todo.txt","b":1503232,"k":"Other","c":[]}]}];
+  var TREE = [{"n":"work","b":76615680,"k":"Code","c":[{"n":"atlas","b":75911168,"k":"Code","c":[{"n":"node_modules","b":75001856,"k":"Toolchain","c":[{"n":"bundle.js","b":75001856,"k":"Code","c":[]}]},{"n":"src","b":901120,"k":"Code","c":[{"n":"index.ts","b":901120,"k":"Code","c":[]}]},{"n":"Cargo.toml","b":4096,"k":"Code","c":[]},{"n":"package.json","b":4096,"k":"Code","c":[]}]},{"n":"fileflux","b":700416,"k":"Code","c":[{"n":"src","b":700416,"k":"Code","c":[{"n":"main.rs","b":700416,"k":"Code","c":[]}]},{"n":"Cargo.toml","b":4096,"k":"Other","c":[]}]}]},{"n":"Pictures","b":60002304,"k":"Media","c":[{"n":"holiday.raw","b":60002304,"k":"Media","c":[]}]},{"n":".cache","b":55005184,"k":"Cache","c":[{"n":"pip","b":30003200,"k":"Cache","c":[{"n":"wheel.whl","b":30003200,"k":"Cache","c":[]}]},{"n":"uv","b":25001984,"k":"Cache","c":[{"n":"archive.bin","b":25001984,"k":"Cache","c":[]}]}]},{"n":"notes","b":1503232,"k":"Other","c":[{"n":"todo.txt","b":1503232,"k":"Other","c":[]}]}];
   var HATCH = {"node_modules": 1, ".cache": 1, "uv": 1, "target": 1};
   var KIND = {Code: "#6EA8FF", Cache: "#FFC23D", Media: "#FF6B5E",
               Other: "#37333D", Toolchain: "#7BE0A0", Git: "#8E8996"};
@@ -517,24 +522,33 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
       '</div></div>';
   }
 
-  // One level of nested panels inside `rect`.
-  function nested(kids, rx, ry, rw, rh, depth, out) {
+  // The app's layout padding: the layout insets every child 5 px per side from the
+  // region it was allotted (treemap.rs options: padding and padding_outer 5), and the
+  // tile then paints its own 3 px background gutter outward (treemap_view.rs GUTTER),
+  // so two siblings' surfaces stand 4 px apart over the parent's panel.
+  var PAD = 5;
+
+  function inset(r) {
+    return [r[0] + PAD, r[1] + PAD, r[2] - 2 * PAD, r[3] - 2 * PAD];
+  }
+
+  // One level of nested panels inside `area`, drawing the tiles of `depth`.
+  function nested(kids, area, depth, out) {
     var kept = kids.filter(function (k) { return total(k) / sum(kids) >= 0.008; });
     var drawn = kept.slice();
     if (drawn.length < kids.length) {
       drawn.push({n: "Others", b: sum(kids) - sum(kept), k: "Other", c: []});
     }
     if (!drawn.length) { return; }
-    var rects = squarify(drawn.map(function (k) { return k.b; }), rx + 4, ry + 4, rw - 8, rh - 8);
+    var rects = squarify(drawn.map(function (k) { return k.b; }), area[0], area[1], area[2], area[3]);
     drawn.forEach(function (k, index) {
-      var r = rects[index];
+      var r = inset(rects[index]);
       var band = depth === 1 ? 22 : 16;
       if (r[2] < 12 || r[3] < band + 4) { return; }
       out.push(tile(k.n, k.b, k.k, r[0], r[1], r[2], r[3], depth, false));
-      var cw = r[2] - 2;
-      var ch = r[3] - band - 2;
-      if (k.c && k.c.length && depth < 3 && cw > 60 && ch > 34 && cw * ch > 2400) {
-        nested(k.c, r[0] + 1, r[1] + band, cw, ch, depth + 1, out);
+      if (k.c && k.c.length && depth < 3 && r[2] > 60 && r[3] - band > 34 &&
+          r[2] * (r[3] - band) > 2400) {
+        nested(k.c, [r[0], r[1] + band, r[2], r[3] - band], depth + 1, out);
       }
     });
   }
@@ -551,21 +565,19 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
     var h = map.clientHeight;
     if (w < 40 || h < 40) { return; }
     var out = [];
-    var pad = 4;
-    var rects = squarify(TREE.map(function (k) { return k.b; }), pad, pad, w - 2 * pad, h - 2 * pad);
+    var rects = squarify(TREE.map(function (k) { return k.b; }), 0, 0, w, h);
+    var geometry = TREE.map(function (k, index) { return inset(rects[index]); });
     TREE.forEach(function (k, index) {
-      var r = rects[index];
+      var r = geometry[index];
       if (r[2] < 12 || r[3] < 26) { return; }
       out.push(tile(k.n, k.b, k.k, r[0], r[1], r[2], r[3], 1, true));
-      var cw = r[2] - 2;
-      var ch = r[3] - 23;
-      if (k.c && k.c.length && cw > 60 && ch > 34) {
-        nested(k.c, r[0] + 1, r[1] + 22, cw, ch, 2, out);
+      if (k.c && k.c.length) {
+        nested(k.c, [r[0], r[1] + 22, r[2], r[3] - 22], 2, out);
       }
     });
     TREE.forEach(function (k, index) {
       if (k.n !== "work") { return; }
-      var r = rects[index];
+      var r = geometry[index];
       var box = 'left:' + r[0].toFixed(1) + 'px;top:' + r[1].toFixed(1) + 'px;width:' +
         r[2].toFixed(1) + 'px;height:' + r[3].toFixed(1) + 'px';
       out.push('<div class="sel-wash" style="' + box +
@@ -629,9 +641,9 @@ svg{display:block;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:2;
   <div class="marked" data-component="panel-marked-block">
     <div class="plabel" data-component="panel-section-label">Marked</div>
     <div class="counts">0 folders<b>0 B</b></div>
-    <div class="meter3" data-component="meter"><i style="width:56%"></i></div>
+    <div class="progress" data-component="meter"><i style="width:89%"></i></div>
     <div class="proj">109 GB free<br>109 GB after removing 0 B</div>
-    <button class="btn inline primary wfull" data-component="button-primary">Review…</button>
+    <button class="btn inline primary wfull" data-component="button-primary" disabled aria-disabled="true">Review…</button>
     <div class="warnline" data-component="warning-line"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9M12 17h.01"/></svg>freed space is an estimate</div>
   </div>
 </aside>

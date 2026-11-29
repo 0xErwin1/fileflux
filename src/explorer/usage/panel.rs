@@ -42,15 +42,14 @@ pub(crate) const FINDINGS_LIMIT: usize = 8;
 const PANEL_WIDTH: f32 = 320.0;
 const PANEL_PADDING: f32 = 14.0;
 const SWATCH: f32 = 8.0;
-/// The size of the panel's section label: the app's own sentence-case label,
-/// smaller than Bolt's `Label` role (11 px, uppercase Archivo Expanded), which
-/// the sidebar and this panel do not use (`design/system.md` > Findings panel,
-/// rule 6).
-const SECTION_LABEL_SIZE: f32 = 10.5;
+/// The size of the panel's section label: the sidebar's sentence-case label
+/// (`sidebar.rs` `section_label`, 11 px at the default weight), not Bolt's
+/// uppercase `Label` role (`design/system.md` > Section label, rule 6).
+const SECTION_LABEL_SIZE: f32 = 11.0;
 /// The line heights of the panel's text, from the artboard's `05` panel: the
 /// design sets them, so the rows keep its rhythm instead of the text engine's
 /// default leading, which is three pixels taller per row.
-const SECTION_LABEL_LINE: f32 = 14.0;
+const SECTION_LABEL_LINE: f32 = 18.0;
 const PATH_LINE: f32 = 16.0;
 const NAME_LINE: f32 = 18.0;
 const SIZE_LINE: f32 = 20.0;
@@ -205,8 +204,8 @@ pub(crate) fn render(
     panel.child(marked_block(this, session, cx))
 }
 
-/// The section label of the design: Bolt's text role machinery, with the
-/// app panel's own sentence-case size and weight.
+/// The section label of the design: the sidebar's sentence-case label,
+/// drawn through Bolt's text role machinery.
 fn section(text: &'static str, cx: &mut Context<Explorer>) -> gpui::AnyElement {
     let colors = bolt::colors(cx);
     div()
@@ -215,7 +214,7 @@ fn section(text: &'static str, cx: &mut Context<Explorer>) -> gpui::AnyElement {
         .child(
             Text::new(TextVariant::Body, text)
                 .font_size(px(SECTION_LABEL_SIZE))
-                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(colors.muted),
         )
         .into_any_element()
