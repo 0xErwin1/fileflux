@@ -818,6 +818,16 @@ impl Explorer {
         cx.notify();
     }
 
+    /// Whether something drawn over the map owns the pointer: a dialog, the
+    /// review or a context menu. Their scrims do not occlude the map's
+    /// window-level handlers, so the map asks before it hovers, pans, zooms or
+    /// selects; otherwise the map behind a dialog keeps reacting.
+    pub(crate) fn usage_pointer_blocked(&self) -> bool {
+        self.dialogs.is_open()
+            || self.menu.is_some()
+            || self.usage().is_some_and(|session| session.review)
+    }
+
     /// Closes the review dialog, keeping the marks.
     pub(crate) fn usage_close_review(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = self.tab_mut().usage.as_mut() {

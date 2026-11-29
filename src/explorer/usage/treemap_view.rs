@@ -437,6 +437,9 @@ fn listen(weak: &WeakEntity<Explorer>, bounds: Bounds<Pixels>, window: &mut Wind
                 if dy == 0.0 { 0.0 } else { dy.signum() }
             };
             if let Err(error) = wheel.update(cx, |this, cx| {
+                if this.usage_pointer_blocked() {
+                    return;
+                }
                 this.usage_map_zoom(bounds, event.position, steps, window, cx);
             }) {
                 log::debug!("the treemap outlived its explorer: {error}");
@@ -450,6 +453,9 @@ fn listen(weak: &WeakEntity<Explorer>, bounds: Bounds<Pixels>, window: &mut Wind
             (dx, dy)
         };
         if let Err(error) = wheel.update(cx, |this, cx| {
+            if this.usage_pointer_blocked() {
+                return;
+            }
             this.usage_map_scroll(dx, dy, cx);
         }) {
             log::debug!("the treemap outlived its explorer: {error}");
@@ -463,6 +469,8 @@ fn listen(weak: &WeakEntity<Explorer>, bounds: Bounds<Pixels>, window: &mut Wind
         let position = bounds.contains(&event.position).then_some(event.position);
         let pressed = event.pressed_button == Some(MouseButton::Left);
         if let Err(error) = hover.update(cx, |this, cx| {
+            // Behind a dialog the pointer is over the dialog, not the map.
+            let position = position.filter(|_| !this.usage_pointer_blocked());
             this.usage_map_hover(bounds, position, pressed, cx);
         }) {
             log::debug!("the treemap outlived its explorer: {error}");
@@ -474,6 +482,9 @@ fn listen(weak: &WeakEntity<Explorer>, bounds: Bounds<Pixels>, window: &mut Wind
             return;
         }
         if let Err(error) = press.update(cx, |this, cx| {
+            if this.usage_pointer_blocked() {
+                return;
+            }
             this.usage_map_press(bounds, event, window, cx);
         }) {
             log::debug!("the treemap outlived its explorer: {error}");
