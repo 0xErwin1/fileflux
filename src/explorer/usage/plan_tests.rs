@@ -735,3 +735,281 @@ fn a_tick_lays_the_walk_map_out_for_the_size_the_map_measured() {
         "the rows counted so far are on the map"
     );
 }
+
+// --- the Cleanup tab while the walk runs ------------------------------------------
+
+fn put(path: &Path, bytes: usize) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, vec![5u8; bytes])
+}
+
+/// Two Rust projects, an npm project and a cache: four candidates in three
+/// groups, one of them nested under another that must not be listed.
+fn cleanup_fixture(root: &Path) -> io::Result<()> {
+    put(&root.join("app/Cargo.toml"), 10)?;
+    put(&root.join("app/target/debug/app.bin"), 300_000)?;
+    put(&root.join("tool/Cargo.toml"), 10)?;
+    put(&root.join("tool/target/release/tool.bin"), 120_000)?;
+    put(&root.join("web/package.json"), 10)?;
+    put(&root.join("web/node_modules/dep/index.js"), 80_000)?;
+    put(&root.join("web/node_modules/dep/package.json"), 10)?;
+    put(
+        &root.join("web/node_modules/dep/node_modules/x/index.js"),
+        9_000,
+    )?;
+    put(&root.join(".cache/blob.bin"), 50_000)?;
+    put(&root.join("notes/readme.txt"), 100)?;
+    Ok(())
+}
+
+/// The finished tree and what its walk streamed.
+fn walked_with_stream(
+    root: &Path,
+) -> io::Result<(
+    fileflux::core::usage::UsageTree,
+    fileflux::core::usage::Partial,
+)> {
+    use fileflux::core::usage::{UsageEnd, UsageProgress, analyze};
+    let progress = UsageProgress::default();
+    match analyze(root, &std::sync::atomic::AtomicBool::new(false), &progress)? {
+        UsageEnd::Done(tree) => Ok((tree, progress.snapshot())),
+        UsageEnd::Cancelled => Err(io::Error::other("cancelled")),
+    }
+}
+
+type RowKey = (
+    fileflux::core::classify::Reclaim,
+    PathBuf,
+    u64,
+    u64,
+    Option<std::time::SystemTime>,
+    String,
+);
+
+fn keys(groups: &[cleanup::CleanupGroupRow]) -> Vec<RowKey> {
+    let mut keys: Vec<RowKey> = groups
+        .iter()
+        .flat_map(|group| {
+            group.folders.iter().map(|folder| {
+                (
+                    group.reclaim,
+                    folder.path.clone(),
+                    folder.bytes,
+                    folder.items,
+                    folder.modified,
+                    folder.hint.clone(),
+                )
+            })
+        })
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn the_cleanup_tab_shows_the_streamed_candidates_while_the_walk_runs() -> io::Result<()> {
+    let scratch = Scratch::new("cleanup-streamed")?;
+    cleanup_fixture(scratch.path())?;
+    let (tree, partial) = walked_with_stream(scratch.path())?;
+    let mut session = UsageSession::walking(scratch.path().to_path_buf());
+    assert!(
+        session.cleanup.is_empty(),
+        "nothing found before the first tick"
+    );
+    session.progress(partial);
+    assert!(session.is_walking());
+    let streamed = keys(&session.cleanup);
+    assert_eq!(streamed.len(), 4, "{streamed:?}");
+    // The streamed groups are the finished ones, hint and all.
+    session.finish(tree);
+    assert!(!session.is_walking());
+    assert_eq!(streamed, keys(&session.cleanup));
+    Ok(())
+}
+
+#[test]
+fn the_streamed_groups_are_ranked_like_the_finished_ones() -> io::Result<()> {
+    let scratch = Scratch::new("cleanup-ranked")?;
+    cleanup_fixture(scratch.path())?;
+    let (tree, partial) = walked_with_stream(scratch.path())?;
+    let mut session = UsageSession::walking(scratch.path().to_path_buf());
+    session.progress(partial);
+    let totals: Vec<u64> = session.cleanup.iter().map(|group| group.total).collect();
+    assert!(
+        totals.windows(2).all(|pair| pair[0] >= pair[1]),
+        "{totals:?}"
+    );
+    for group in session.cleanup.iter() {
+        let sum: u64 = group.folders.iter().map(|folder| folder.bytes).sum();
+        assert_eq!(group.total, sum);
+        assert!(
+            group
+                .folders
+                .windows(2)
+                .all(|pair| pair[0].bytes >= pair[1].bytes)
+        );
+    }
+    let finished = fileflux::core::insights::cleanup_candidates(&tree);
+    let order: Vec<_> = session.cleanup.iter().map(|group| group.reclaim).collect();
+    assert_eq!(
+        order,
+        finished
+            .iter()
+            .map(|group| group.reclaim)
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_candidate_found_later_joins_its_group_on_the_next_tick() -> io::Result<()> {
+    let scratch = Scratch::new("cleanup-grows")?;
+    cleanup_fixture(scratch.path())?;
+    let (_, full) = walked_with_stream(scratch.path())?;
+    let mut first = full.clone();
+    first.candidates = std::sync::Arc::new(full.candidates.iter().take(1).cloned().collect());
+    let mut session = UsageSession::walking(scratch.path().to_path_buf());
+    session.progress(first);
+    let before: usize = session
+        .cleanup
+        .iter()
+        .map(|group| group.folders.len())
+        .sum();
+    assert_eq!(before, 1);
+    session.progress(full);
+    let after: usize = session
+        .cleanup
+        .iter()
+        .map(|group| group.folders.len())
+        .sum();
+    assert_eq!(after, 4);
+    Ok(())
+}
+
+#[test]
+fn a_stopped_walk_keeps_the_candidates_it_found() -> io::Result<()> {
+    let scratch = Scratch::new("cleanup-stopped")?;
+    cleanup_fixture(scratch.path())?;
+    let (_, partial) = walked_with_stream(scratch.path())?;
+    let mut session = UsageSession::walking(scratch.path().to_path_buf());
+    session.progress(partial);
+    session.stop();
+    assert!(!session.is_walking());
+    assert_eq!(
+        session
+            .cleanup
+            .iter()
+            .map(|g| g.folders.len())
+            .sum::<usize>(),
+        4
+    );
+    Ok(())
+}
+
+#[test]
+fn a_streamed_folder_can_be_marked_but_review_waits_for_the_end() -> io::Result<()> {
+    let scratch = Scratch::new("cleanup-mark-streamed")?;
+    cleanup_fixture(scratch.path())?;
+    let (tree, partial) = walked_with_stream(scratch.path())?;
+    let mut session = UsageSession::walking(scratch.path().to_path_buf());
+    session.progress(partial);
+    let folder = session
+        .cleanup
+        .first()
+        .and_then(|group| group.folders.first())
+        .map(|folder| (folder.path.clone(), folder.bytes))
+        .ok_or_else(|| io::Error::other("nothing streamed"))?;
+    session.set_mark(&folder.0, folder.1, true);
+    assert!(session.is_marked(&folder.0));
+    assert_eq!(session.marked_summary().count, 1);
+    assert!(
+        !session.review_ready(),
+        "removing a folder under a running walk would change its totals"
+    );
+    session.finish(tree);
+    assert!(
+        session.is_marked(&folder.0),
+        "the mark survives the end of the walk"
+    );
+    assert!(session.review_ready());
+    assert_eq!(
+        session.marked_summary().bytes,
+        folder.1,
+        "re-sized from the tree"
+    );
+    Ok(())
+}
+
+#[test]
+fn every_folder_of_a_group_is_a_line_of_the_list() {
+    use fileflux::core::classify::Reclaim;
+    use fileflux::core::usage::StreamedCandidate;
+    let candidates: Vec<StreamedCandidate> = (0..7)
+        .map(|index| {
+            StreamedCandidate::new(
+                Reclaim::NodeModules,
+                PathBuf::from(format!("/data/p{index}/node_modules")),
+                1_000 - index,
+                3,
+                None,
+                &["package.json"],
+            )
+        })
+        .collect();
+    let groups = cleanup::streamed_groups(&candidates);
+    assert_eq!(groups.len(), 1);
+    let lines = cleanup::lines(&groups, |_| false);
+    assert_eq!(
+        lines.len(),
+        1 + 7,
+        "the header and all seven folders, none folded away"
+    );
+    let folders = lines
+        .iter()
+        .filter(|line| matches!(line, cleanup::Line::Folder { .. }))
+        .count();
+    assert_eq!(folders, 7);
+    assert!(matches!(lines.first(), Some(cleanup::Line::Group { .. })));
+    // The rows say what marks the folder safe, from the manifest beside it.
+    assert!(
+        groups[0]
+            .folders
+            .iter()
+            .all(|folder| folder.hint == "beside package.json")
+    );
+}
+
+#[test]
+fn a_group_line_carries_the_state_of_its_marks() {
+    use fileflux::core::classify::Reclaim;
+    use fileflux::core::usage::StreamedCandidate;
+    let candidates: Vec<StreamedCandidate> = (0..3)
+        .map(|index| {
+            StreamedCandidate::new(
+                Reclaim::Cache,
+                PathBuf::from(format!("/data/c{index}/.cache")),
+                10 + index,
+                1,
+                None,
+                &[],
+            )
+        })
+        .collect();
+    let groups = cleanup::streamed_groups(&candidates);
+    let marked = PathBuf::from("/data/c2/.cache");
+    let lines = cleanup::lines(&groups, |path| path == marked);
+    let Some(cleanup::Line::Group { state, .. }) = lines.first() else {
+        panic!("no header");
+    };
+    assert_eq!(*state, cleanup::CheckState::Mixed);
+    let checked: Vec<bool> = lines
+        .iter()
+        .filter_map(|line| match line {
+            cleanup::Line::Folder { checked, .. } => Some(*checked),
+            cleanup::Line::Group { .. } => None,
+        })
+        .collect();
+    assert_eq!(checked.iter().filter(|checked| **checked).count(), 1);
+}

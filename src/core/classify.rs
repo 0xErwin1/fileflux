@@ -383,17 +383,33 @@ fn dominant_kind<S: UsageSource>(src: &S, id: S::Id) -> Option<Kind> {
 
 /// Why a folder's own name makes it reclaimable, when the shape agrees.
 fn own_reclaim<S: UsageSource>(src: &S, id: S::Id) -> Option<Reclaim> {
+    let parent = src.parent(id);
+    folder_reclaim(
+        src.name(id),
+        |marker| parent.is_some_and(|parent| src.has_entry(parent, marker)),
+        |marker| src.has_entry(id, marker),
+    )
+}
+
+/// Why a folder called `name` is reclaimable, given what its neighbourhood
+/// holds: `beside` answers whether the folder holding it has an entry of a
+/// name, `holds` whether the folder itself does. The one place the shape rules
+/// are applied, for a tree already measured ([`reclaim`]) and for a walk that
+/// sees a folder's entries as it lists them (the streamed cleanup candidates).
+#[must_use]
+pub fn folder_reclaim(
+    name: &OsStr,
+    beside: impl Fn(&str) -> bool,
+    holds: impl Fn(&str) -> bool,
+) -> Option<Reclaim> {
     let mut buffer = [0; LOWERED];
-    let lower = lowered(src.name(id), &mut buffer)?;
+    let lower = lowered(name, &mut buffer)?;
     match names::rules(&lower).reclaim? {
         Shape::Always(reason) => Some(reason),
-        Shape::Beside(reason, markers) => {
-            let parent = src.parent(id)?;
-            markers
-                .iter()
-                .any(|marker| src.has_entry(parent, marker))
-                .then_some(reason)
-        }
-        Shape::Holds(reason, marker) => src.has_entry(id, marker).then_some(reason),
+        Shape::Beside(reason, markers) => markers
+            .iter()
+            .any(|marker| beside(marker))
+            .then_some(reason),
+        Shape::Holds(reason, marker) => holds(marker).then_some(reason),
     }
 }

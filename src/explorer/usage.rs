@@ -811,7 +811,7 @@ impl Explorer {
         let Some(session) = self.tab_mut().usage.as_mut() else {
             return;
         };
-        if session.marked_summary().count == 0 {
+        if !session.review_ready() {
             return;
         }
         session.review = true;

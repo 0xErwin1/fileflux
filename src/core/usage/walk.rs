@@ -13,6 +13,15 @@
 //! pass over the arena, so they never depend on the order the threads finished
 //! in.
 //!
+//! Cleanup candidates stream out of the same walk. A folder whose reclaim
+//! rule matches (`classify::folder_reclaim`, the rule the finished list uses)
+//! owns a [`Claim`]: every folder below it adds its own scan's totals to the
+//! claim, and when the candidate's pending counter reaches zero its subtree is
+//! complete and the claim is published with its final size. A folder below a
+//! claim never classifies itself, which is what keeps only the topmost
+//! candidate, and costs nothing per file: the work is one name classification
+//! per folder outside a claim and three atomic adds per folder inside one.
+//!
 //! Which of several names of one inode carries its bytes does depend on the
 //! order: the first entry a thread meets claims the `(device, inode)` pair in
 //! the shared set, and the others count as items with no bytes.
@@ -24,16 +33,17 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rayon::{Scope, ThreadPoolBuilder};
 
 use super::arena::{Arena, FolderScan, ScanDir, ScanFile};
 use super::{
-    DeviceOf, MARKER_NAMES, MAX_FILES_PER_FOLDER, NodeId, Partial, PartialRow, UsageEnd,
-    UsageProgress, UsageTree,
+    DeviceOf, MARKER_NAMES, MAX_FILES_PER_FOLDER, NodeId, Partial, PartialRow, StreamedCandidate,
+    UsageEnd, UsageProgress, UsageTree, marker_in, system_time_of,
 };
+use crate::core::classify::{Reclaim, folder_reclaim};
 use crate::core::du;
 
 /// The most threads one analysis uses, whatever the machine has.
@@ -69,7 +79,12 @@ pub(super) fn analyze(
         };
         let first_row = walker.publish_top(&top);
         if !top.dirs.is_empty() {
-            walker.walk_children(&top.dirs, first_row);
+            // The root's own reason is inherited by every folder directly
+            // below it, as `insights::cleanup_candidates` does; its name has no
+            // folder beside it to be checked against.
+            let root_reason =
+                folder_reclaim(&name, |_| false, |marker| marker_in(top.markers, marker));
+            walker.walk_children(&top.dirs, first_row, top.markers, root_reason);
             if cancel.load(Ordering::Relaxed) {
                 return Ok(UsageEnd::Cancelled);
             }
@@ -85,8 +100,47 @@ struct Scanned {
     bytes: u64,
     items: u64,
     incomplete: bool,
+    /// The [`MARKER_NAMES`] the folder holds, as flags.
+    markers: u32,
+    /// The newest modified time among its entries.
+    modified_ns: i64,
     /// The subfolders, with the path of their task.
     dirs: Vec<(NodeId, PathBuf)>,
+}
+
+/// A cleanup candidate while its subtree is still being walked: the folder's
+/// own block plus the totals of every folder scanned below it so far.
+#[derive(Debug)]
+struct Claim {
+    reclaim: Reclaim,
+    path: PathBuf,
+    /// The markers of the folder holding the candidate.
+    parent_markers: u32,
+    bytes: AtomicU64,
+    items: AtomicU64,
+    modified_ns: AtomicI64,
+}
+
+impl Claim {
+    /// Adds what reading one folder of the subtree counted.
+    fn add(&self, scanned: &Scanned) {
+        self.bytes.fetch_add(scanned.bytes, Ordering::Relaxed);
+        self.items.fetch_add(scanned.items, Ordering::Relaxed);
+        self.modified_ns
+            .fetch_max(scanned.modified_ns, Ordering::Relaxed);
+    }
+
+    /// The candidate as the stream reports it, once its last folder landed.
+    fn published(&self) -> StreamedCandidate {
+        StreamedCandidate {
+            reclaim: self.reclaim,
+            path: self.path.clone(),
+            bytes: self.bytes.load(Ordering::Relaxed),
+            items: self.items.load(Ordering::Relaxed),
+            modified: Some(system_time_of(self.modified_ns.load(Ordering::Relaxed))),
+            parent_markers: self.parent_markers,
+        }
+    }
 }
 
 /// One folder while the walk runs.
@@ -98,6 +152,14 @@ struct Folder {
     /// This folder's own scan plus one per subfolder still walking.
     pending: AtomicUsize,
     parent: Option<Arc<Self>>,
+    /// The [`MARKER_NAMES`] of the folder holding this one, as flags.
+    parent_markers: u32,
+    /// The reason the root lends to the folders directly below it.
+    fallback: Option<Reclaim>,
+    /// The candidate this folder is inside of, when an ancestor is one.
+    inside: Option<Arc<Claim>>,
+    /// The candidate this folder is, set once it has been read.
+    own: OnceLock<Arc<Claim>>,
 }
 
 struct Walker<'a> {
@@ -114,7 +176,13 @@ impl Walker<'_> {
     /// Walks every top-level folder, one task each, on a pool of its own.
     /// When the system refuses the threads of that pool, the walk still runs,
     /// on rayon's global pool.
-    fn walk_children(&self, dirs: &[(NodeId, PathBuf)], first_row: usize) {
+    fn walk_children(
+        &self,
+        dirs: &[(NodeId, PathBuf)],
+        first_row: usize,
+        root_markers: u32,
+        root_reason: Option<Reclaim>,
+    ) {
         let threads = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .clamp(1, MAX_THREADS);
@@ -126,6 +194,10 @@ impl Walker<'_> {
                         row: first_row.saturating_add(offset),
                         pending: AtomicUsize::new(1),
                         parent: None,
+                        parent_markers: root_markers,
+                        fallback: root_reason,
+                        inside: None,
+                        own: OnceLock::new(),
                     });
                     let path = path.clone();
                     scope.spawn(move |scope| self.child(scope, folder, path));
@@ -146,6 +218,10 @@ impl Walker<'_> {
         if let Some(scanned) = self.scan(folder.id, &path) {
             self.progress
                 .add(folder.row, scanned.bytes, scanned.items, scanned.incomplete);
+            let claim = self.claim_of(&folder, &path, &scanned);
+            if let Some(claim) = &claim {
+                claim.add(&scanned);
+            }
             // Every subfolder's count is raised before its task is spawned, so
             // the folder's own sentinel below is the last one to go.
             folder
@@ -157,11 +233,47 @@ impl Walker<'_> {
                     row: folder.row,
                     pending: AtomicUsize::new(1),
                     parent: Some(Arc::clone(&folder)),
+                    parent_markers: scanned.markers,
+                    fallback: None,
+                    inside: claim.clone(),
+                    own: OnceLock::new(),
                 });
                 scope.spawn(move |scope| self.child(scope, child, path));
             }
         }
         land(folder, self);
+    }
+
+    /// The candidate `folder` counts toward once it has been read: the one it
+    /// is inside of, or the one it is itself (which it then owns), or none.
+    /// Only a folder outside every candidate is classified.
+    fn claim_of(&self, folder: &Folder, path: &Path, scanned: &Scanned) -> Option<Arc<Claim>> {
+        if let Some(inside) = &folder.inside {
+            return Some(Arc::clone(inside));
+        }
+        let reclaim = folder_reclaim(
+            path.file_name()?,
+            |marker| marker_in(folder.parent_markers, marker),
+            |marker| marker_in(scanned.markers, marker),
+        )
+        .or(folder.fallback)?;
+        let (own_bytes, modified_ns) = {
+            let arena = self.arena.lock().unwrap_or_else(PoisonError::into_inner);
+            arena
+                .node(folder.id)
+                .map_or((0, i64::MIN), |node| (node.own_bytes(), node.modified_ns()))
+        };
+        let claim = folder.own.get_or_init(|| {
+            Arc::new(Claim {
+                reclaim,
+                path: path.to_path_buf(),
+                parent_markers: folder.parent_markers,
+                bytes: AtomicU64::new(own_bytes),
+                items: AtomicU64::new(0),
+                modified_ns: AtomicI64::new(modified_ns),
+            })
+        });
+        Some(Arc::clone(claim))
     }
 
     /// Reads one folder and stores it in the arena. `None` when cancelled.
@@ -226,6 +338,8 @@ impl Walker<'_> {
             scan.other_bytes = folded.iter().map(|file| file.bytes).sum();
         }
         scan.incomplete = scanned.incomplete;
+        scanned.markers = scan.markers;
+        scanned.modified_ns = scan.modified_ns;
         let mut arena = self.arena.lock().unwrap_or_else(PoisonError::into_inner);
         let dirs = arena.store_scan(dir, &mut scan);
         drop(arena);
@@ -278,6 +392,7 @@ impl Walker<'_> {
             bytes: own.saturating_add(top.bytes),
             items: top.items,
             incomplete: top.incomplete,
+            ..Partial::default()
         });
         first_row
     }
@@ -319,6 +434,12 @@ fn land(folder: Arc<Folder>, walker: &Walker<'_>) {
     loop {
         if folder.pending.fetch_sub(1, Ordering::AcqRel) != 1 {
             return;
+        }
+        // The last folder of a candidate's subtree landed: its size is final.
+        if let Some(claim) = folder.own.get()
+            && !walker.cancel.load(Ordering::Relaxed)
+        {
+            walker.progress.found(claim.published());
         }
         let parent = folder.parent.clone();
         match parent {

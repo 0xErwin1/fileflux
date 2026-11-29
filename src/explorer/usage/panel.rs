@@ -624,6 +624,6 @@ fn marked_block(
 }
 
 /// The wash of a marked row: the selection wash of the design's row rule.
-pub(crate) fn selection_wash(cx: &mut Context<Explorer>) -> Hsla {
+pub(crate) fn selection_wash(cx: &gpui::App) -> Hsla {
     ChromeColors::tint(cx.theme()).opacity(0.12)
 }

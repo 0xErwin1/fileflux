@@ -134,7 +134,9 @@ pub(crate) struct UsageSession {
     /// The "Worth a look" findings of the finished analysis.
     pub(crate) findings: Vec<Found>,
     /// The cleanup finder's groups of the finished analysis.
-    pub(crate) cleanup: Vec<CleanupGroupRow>,
+    pub(crate) cleanup: Arc<Vec<CleanupGroupRow>>,
+    /// The Cleanup list's scroll position.
+    pub(crate) cleanup_scroll: UniformListScrollHandle,
     /// The review dialog is open.
     pub(crate) review: bool,
     pub(crate) free: VolumeFree,
@@ -165,6 +167,23 @@ pub(crate) fn plan(session: Option<&UsageSession>, root: &Path) -> Plan {
         Phase::Walking(_) if session.analysis_root == root => Plan::Keep,
         _ => Plan::Walk,
     }
+}
+
+/// The path as the panel and the cleanup rows name it: below `root`, with the
+/// root itself as its own last component.
+pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
+    let below = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    if !below.is_empty() {
+        return below;
+    }
+    root.file_name().map_or_else(
+        || root.to_string_lossy().into_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 impl UsageSession {
@@ -211,7 +230,8 @@ impl UsageSession {
             anim: None,
             pan: None,
             findings: Vec::new(),
-            cleanup: Vec::new(),
+            cleanup: Arc::default(),
+            cleanup_scroll: UniformListScrollHandle::new(),
             review: false,
             free: VolumeFree::default(),
             free_ticket: 0,
@@ -262,6 +282,11 @@ impl UsageSession {
     /// The streamed totals of the running walk.
     pub(crate) fn progress(&mut self, partial: Partial) {
         if let Phase::Walking(current) = &self.phase {
+            // A candidate whose subtree just finished joins its group: the
+            // Cleanup tab fills as the walk goes, like the map.
+            if !Arc::ptr_eq(&current.candidates, &partial.candidates) {
+                self.cleanup = Arc::new(cleanup::streamed_groups(&partial.candidates));
+            }
             if *current != partial {
                 // The rows grew: the map's one level of tiles is laid out from
                 // them again (see [`Self::partial_layout`]).
@@ -318,11 +343,11 @@ impl UsageSession {
         let volume = self.volume.clone();
         let Some(tree) = self.shared() else {
             self.findings.clear();
-            self.cleanup.clear();
+            self.cleanup = Arc::default();
             return;
         };
         self.findings = panel::findings(&tree, SystemTime::now());
-        self.cleanup = cleanup::groups(&tree);
+        self.cleanup = Arc::new(cleanup::groups(&tree));
         self.marks.reconcile(&tree, volume.as_ref());
     }
 
@@ -773,8 +798,12 @@ impl UsageSession {
 
     /// Whether there is anything for Review… to act on: a mark on the analysed
     /// volume. A button with nothing behind it is disabled (the panel's rule).
+    ///
+    /// Not while the walk runs (or was stopped): a folder removed under it
+    /// would change the totals the walk is still counting, and there is no
+    /// finished tree to take it out of. Marks made meanwhile wait.
     pub(crate) fn review_ready(&self) -> bool {
-        self.marked_summary().count > 0
+        self.tree().is_some() && self.marked_summary().count > 0
     }
 
     /// The free space now and after removing the marks of this volume.
@@ -786,18 +815,7 @@ impl UsageSession {
     /// The path as the panel and the cleanup rows name it: below the analysis
     /// root, with the root itself as its own last component.
     pub(crate) fn relative(&self, path: &Path) -> String {
-        let below = path
-            .strip_prefix(&self.analysis_root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned();
-        if !below.is_empty() {
-            return below;
-        }
-        self.analysis_root.file_name().map_or_else(
-            || self.analysis_root.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        )
+        relative_path(&self.analysis_root, path)
     }
 
     // --- the treemap --------------------------------------------------------

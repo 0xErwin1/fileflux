@@ -2,10 +2,14 @@
 //! their space can be had back, with a checkbox per folder and per group.
 //!
 //! The groups are [`fileflux::core::insights::cleanup_candidates`]' work,
-//! worked out once when an analysis finishes; this module turns them into rows
-//! (a folder's path below the analysis root, the project marker that makes it
-//! safe to remove, its item count, age and size) and draws the table the
-//! artboard `06-cleanup-tab` shows.
+//! worked out once when an analysis finishes; while the walk runs they are
+//! built from the candidates it streams ([`streamed_groups`]), each listed
+//! with its final size when its own subtree is measured, and the finished list
+//! replaces them. This module turns both into rows (a folder's path below the
+//! analysis root, the project marker that makes it safe to remove, its item
+//! count, age and size) and draws the table the artboards `06-cleanup-tab` and
+//! `08-cleanup-measuring` show. Every folder of every group is a line of one
+//! virtualized list: nothing is folded away.
 //!
 //! The group checkbox is the one control Bolt does not carry: its `Checkbox`
 //! has no mixed state, so `design/system.md` derives `GroupCheckbox` from it --
@@ -13,31 +17,33 @@
 //! with the check glyph, plus a `--tint` wash, ring and dash for "some folders
 //! of this group are marked". The rows themselves use Bolt's `Checkbox`.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use bolt::controls::Checkbox;
-use bolt::primitives::{Chamfer, ChamferRing, Icon};
+use bolt::primitives::{Chamfer, ChamferRing, Icon, Progress};
 use bolt::tokens::{ChamferCut, ChromeColors, Fields};
 use fileflux::core::classify::Reclaim;
 use fileflux::core::insights;
 use fileflux::core::places::format_bytes;
-use fileflux::core::usage::UsageTree;
+use fileflux::core::usage::{StreamedCandidate, UsageTree};
 use gpui::{
     App, Context, ParentElement, PathBuilder, Stateful, Styled, WeakEntity, div, point, prelude::*,
     px,
 };
 use gpui_component::ActiveTheme;
-use gpui_component::scroll::ScrollableElement as _;
 
-use super::session::UsageSession;
+use super::session::{UsageSession, relative_path};
 use super::tip::FullText as _;
 use crate::explorer::util::format_modified;
 use crate::explorer::view::Explorer;
 
-/// The heights of a group row and of a folder row.
-const GROUP_HEIGHT: f32 = 34.0;
-const ROW_HEIGHT: f32 = 28.0;
+/// The height of every row of the list, group headers included: Bolt's `Grid`
+/// row. A virtualized list needs one height, so the two kinds of row differ in
+/// surface, weight and indent, not in size.
+const ROW_HEIGHT: f32 = 31.0;
 /// The widths of the columns right of the folder name.
 const CHECK_WIDTH: f32 = 40.0;
 const HINT_WIDTH: f32 = 180.0;
@@ -45,8 +51,8 @@ const ITEMS_WIDTH: f32 = 96.0;
 const MODIFIED_WIDTH: f32 = 126.0;
 const SIZE_WIDTH: f32 = 116.0;
 const CELL_PADDING: f32 = 12.0;
-/// How many folders of a group are listed before the rest are counted.
-const GROUP_ROWS: usize = 3;
+/// How far a folder row sits right of its group header: one cell padding.
+const INDENT: f32 = CELL_PADDING;
 
 /// One reclaimable folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,54 +91,84 @@ pub(crate) fn groups(tree: &UsageTree) -> Vec<CleanupGroupRow> {
             let folders: Vec<CleanupFolderRow> = group
                 .folders
                 .iter()
-                .map(|folder| CleanupFolderRow {
-                    path: tree.path_of(folder.id),
-                    bytes: folder.bytes,
-                    items: tree.item_count(folder.id),
-                    modified: tree.modified(folder.id),
-                    hint: marker_hint(tree, folder.id),
+                .map(|folder| {
+                    let parent = tree.parent_of(folder.id);
+                    CleanupFolderRow {
+                        path: tree.path_of(folder.id),
+                        bytes: folder.bytes,
+                        items: tree.item_count(folder.id),
+                        modified: tree.modified(folder.id),
+                        hint: marker_hint(group.reclaim, |marker| {
+                            parent.is_some_and(|parent| tree.has_entry(parent, marker))
+                        }),
+                    }
                 })
                 .collect();
-            let items = folders.iter().map(|folder| folder.items).sum();
-            CleanupGroupRow {
-                reclaim: group.reclaim,
-                label: group.reclaim.label(),
-                note: group.reclaim.note(),
-                folders,
-                total: group.total,
-                items,
-            }
+            group_row(group.reclaim, folders)
         })
         .collect()
 }
 
+/// The cleanup groups of the folders a running walk has finished, ranked as
+/// [`groups`] ranks the finished ones: groups by their total, folders by their
+/// size (ties by path, so a tick never shuffles equal folders).
+pub(crate) fn streamed_groups(candidates: &[StreamedCandidate]) -> Vec<CleanupGroupRow> {
+    let mut found: BTreeMap<Reclaim, Vec<CleanupFolderRow>> = BTreeMap::new();
+    for candidate in candidates {
+        found
+            .entry(candidate.reclaim)
+            .or_default()
+            .push(CleanupFolderRow {
+                path: candidate.path.clone(),
+                bytes: candidate.bytes,
+                items: candidate.items,
+                modified: candidate.modified,
+                hint: marker_hint(candidate.reclaim, |marker| candidate.has_beside(marker)),
+            });
+    }
+    let mut groups: Vec<CleanupGroupRow> = found
+        .into_iter()
+        .map(|(reclaim, mut folders)| {
+            folders.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+            group_row(reclaim, folders)
+        })
+        .collect();
+    // Equally large groups keep the declaration order of the reasons.
+    groups.sort_by_key(|group| std::cmp::Reverse(group.total));
+    groups
+}
+
+/// A group of `folders`, which are already in the order the table lists them.
+fn group_row(reclaim: Reclaim, folders: Vec<CleanupFolderRow>) -> CleanupGroupRow {
+    CleanupGroupRow {
+        reclaim,
+        label: reclaim.label(),
+        note: reclaim.note(),
+        total: folders.iter().map(|folder| folder.bytes).sum(),
+        items: folders.iter().map(|folder| folder.items).sum(),
+        folders,
+    }
+}
+
 /// The marker that makes a folder safe to remove: the manifest beside it that
 /// puts it back, which the analysis recorded during the walk (see
-/// [`fileflux::core::usage::MARKER_NAMES`]).
-fn marker_hint(tree: &UsageTree, folder: fileflux::core::usage::NodeId) -> String {
-    let Some(parent) = tree.parent_of(folder) else {
-        return "no project marker".to_owned();
-    };
-    let markers: &[&str] = match insights_reclaim_hint(tree, folder) {
-        Some(markers) => markers,
-        None => return "no project marker".to_owned(),
+/// [`fileflux::core::usage::MARKER_NAMES`]). `has_beside` answers whether the
+/// folder holding the candidate has an entry of that name.
+fn marker_hint(reclaim: Reclaim, has_beside: impl Fn(&str) -> bool) -> String {
+    const NONE: &str = "no project marker";
+    let Some(markers) = reclaim_manifests(reclaim) else {
+        return NONE.to_owned();
     };
     markers
         .iter()
-        .find(|marker| tree.has_entry(parent, marker))
-        .map_or_else(
-            || "no project marker".to_owned(),
-            |marker| format!("beside {marker}"),
-        )
+        .find(|marker| has_beside(marker))
+        .map_or_else(|| NONE.to_owned(), |marker| format!("beside {marker}"))
 }
 
 /// The manifests that regenerate the folder's contents, for the reasons where
 /// the project itself says so.
-fn insights_reclaim_hint(
-    tree: &UsageTree,
-    folder: fileflux::core::usage::NodeId,
-) -> Option<&'static [&'static str]> {
-    match fileflux::core::classify::reclaim(tree, folder)? {
+fn reclaim_manifests(reclaim: Reclaim) -> Option<&'static [&'static str]> {
+    match reclaim {
         Reclaim::NodeModules => Some(&["package.json", "yarn.lock", "pnpm-lock.yaml"]),
         Reclaim::CargoTarget => Some(&["Cargo.toml"]),
         Reclaim::BuildOutput => Some(&[
@@ -155,7 +191,51 @@ fn insights_reclaim_hint(
     }
 }
 
-/// The Cleanup tab: one table of groups and their folders.
+/// One line of the list: a group's header, or one folder of the group above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    Group {
+        group: usize,
+        state: CheckState,
+    },
+    Folder {
+        group: usize,
+        folder: usize,
+        checked: bool,
+    },
+}
+
+/// Every group's header followed by every one of its folders.
+pub(crate) fn lines(groups: &[CleanupGroupRow], is_marked: impl Fn(&Path) -> bool) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(groups.iter().map(|group| 1 + group.folders.len()).sum());
+    for (group, row) in groups.iter().enumerate() {
+        let checked: Vec<bool> = row
+            .folders
+            .iter()
+            .map(|folder| is_marked(&folder.path))
+            .collect();
+        let marked = checked.iter().filter(|checked| **checked).count();
+        lines.push(Line::Group {
+            group,
+            state: check_state(marked, row.folders.len()),
+        });
+        lines.extend(
+            checked
+                .into_iter()
+                .enumerate()
+                .map(|(folder, checked)| Line::Folder {
+                    group,
+                    folder,
+                    checked,
+                }),
+        );
+    }
+    lines
+}
+
+/// The Cleanup tab: one table of groups and their folders, the column header
+/// above a virtualized list of every group's header and every folder, and while
+/// the walk runs the progress line under the list.
 pub(crate) fn render(
     this: &Explorer,
     session: &UsageSession,
@@ -205,267 +285,332 @@ pub(crate) fn render(
                 .child(header(MODIFIED_WIDTH, "Last modified".to_owned(), true))
                 .child(header(SIZE_WIDTH, "Size on disk".to_owned(), true)),
         );
+    let walking = session.is_walking();
     if session.cleanup.is_empty() {
-        table = table.justify_center().items_center().child(
-            div()
-                .id("explorer-usage-cleanup-empty")
-                .text_color(colors.muted)
-                .child("Nothing to clean up here: no build output, dependency folder or cache."),
-        );
-        return table;
-    }
-    let mut rows = div()
-        .id("explorer-usage-cleanup-rows")
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .overflow_y_scrollbar();
-    for (group_index, group) in session.cleanup.iter().enumerate() {
-        let marked = group
-            .folders
-            .iter()
-            .filter(|folder| session.is_marked(&folder.path))
-            .count();
-        let state = check_state(marked, group.folders.len());
-        let weak_for_group = weak.clone();
-        let paths: Vec<(PathBuf, u64)> = group
-            .folders
-            .iter()
-            .map(|folder| (folder.path.clone(), folder.bytes))
-            .collect();
-        rows = rows.child(
-            div()
-                .id(gpui::ElementId::Name(
-                    format!("explorer-usage-cleanup-group-{group_index}").into(),
-                ))
-                .flex_none()
-                .h(px(GROUP_HEIGHT))
-                .flex()
-                .items_center()
-                .border_t_1()
-                .border_b_1()
-                .border_color(colors.line)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(CHECK_WIDTH))
-                        .pl(px(CELL_PADDING))
-                        .child(mark_box(state, cx).on_click(move |_event, _window, cx| {
-                            let on = state != CheckState::On;
-                            if let Err(error) = weak_for_group.update(cx, |this, cx| {
-                                for (path, bytes) in &paths {
-                                    this.usage_set_mark(path, *bytes, on, cx);
-                                }
-                            }) {
-                                log::debug!("the cleanup tab outlived its explorer: {error}");
-                            }
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(8.0))
-                        .px(px(CELL_PADDING))
-                        .text_size(px(13.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(colors.strong)
-                        .child(group.label)
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family(mono.clone())
-                                .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child(format!(
-                                    "{} {}",
-                                    group.folders.len(),
-                                    if group.folders.len() == 1 {
-                                        "folder"
-                                    } else {
-                                        "folders"
-                                    }
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .text_color(colors.muted)
-                                .child(group.note()),
-                        ),
-                )
-                .child(header(HINT_WIDTH, String::new(), false))
-                .child(header(ITEMS_WIDTH, group.items.to_string(), true))
-                .child(header(MODIFIED_WIDTH, String::new(), true))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(SIZE_WIDTH))
-                        .px(px(CELL_PADDING))
-                        .text_right()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .text_color(colors.strong)
-                        .child(format_bytes(group.total)),
-                ),
-        );
-        for folder in group.folders.iter().take(GROUP_ROWS) {
-            let weak_for_row = weak.clone();
-            let path = folder.path.clone();
-            let bytes = folder.bytes;
-            let checked = session.is_marked(&path);
-            let relative = session.relative(&path);
-            let row = div()
-                .id(gpui::ElementId::Name(
-                    format!("explorer-usage-cleanup-row-{relative}").into(),
-                ))
-                .flex_none()
-                .h(px(ROW_HEIGHT))
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(colors.row_divider)
-                .when(checked, |row| row.bg(super::panel::selection_wash(cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(CHECK_WIDTH))
-                        .pl(px(CELL_PADDING))
-                        .child(
-                            Checkbox::new(gpui::ElementId::Name(
-                                format!("explorer-usage-cleanup-box-{relative}").into(),
-                            ))
-                            .checked(checked)
-                            .aria_label(format!("Mark {}", folder.path.to_string_lossy()))
-                            .on_click(
-                                move |checked: &bool, _window, cx| {
-                                    let on = *checked;
-                                    if let Err(error) = weak_for_row.update(cx, |this, cx| {
-                                        this.usage_set_mark(&path, bytes, on, cx);
-                                    }) {
-                                        log::debug!(
-                                            "the cleanup tab outlived its explorer: {error}"
-                                        );
-                                    }
-                                },
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .full_text(
-                            gpui::ElementId::Name(
-                                format!("explorer-usage-cleanup-path-{relative}").into(),
-                            ),
-                            relative.clone(),
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(CELL_PADDING))
-                        .truncate()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .text_color(if checked {
-                            colors.strong
-                        } else {
-                            colors.foreground
-                        })
-                        .child(relative.clone()),
-                )
-                .child(
-                    div()
-                        .full_text(
-                            gpui::ElementId::Name(
-                                format!("explorer-usage-cleanup-hint-{relative}").into(),
-                            ),
-                            folder.hint.clone(),
-                        )
-                        .flex_none()
-                        .w(px(HINT_WIDTH))
-                        .px(px(CELL_PADDING))
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(colors.muted)
-                        .child(folder.hint.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(ITEMS_WIDTH))
-                        .px(px(CELL_PADDING))
-                        .text_right()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .text_color(colors.muted)
-                        .child(folder.items.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(MODIFIED_WIDTH))
-                        .px(px(CELL_PADDING))
-                        .text_right()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .text_color(colors.muted)
-                        .child(format_modified(folder.modified, &chrono::Local::now())),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(SIZE_WIDTH))
-                        .px(px(CELL_PADDING))
-                        .text_right()
-                        .font_family(mono.clone())
-                        .text_size(px(12.0))
-                        .text_color(colors.strong)
-                        .child(format_bytes(folder.bytes)),
-                );
-            rows = rows.child(row);
-        }
-        if group.folders.len() > GROUP_ROWS {
-            let more: u64 = group
-                .folders
-                .iter()
-                .skip(GROUP_ROWS)
-                .map(|folder| folder.bytes)
-                .sum();
-            rows = rows.child(
+        // A walk with nothing found yet has no empty copy: the header and the
+        // progress line say it is still looking.
+        table = if walking {
+            table.child(div().flex_1().min_h_0())
+        } else {
+            table.child(
                 div()
-                    .flex_none()
-                    .h(px(ROW_HEIGHT))
+                    .flex_1()
                     .flex()
+                    .justify_center()
                     .items_center()
-                    .text_size(px(12.0))
-                    .text_color(colors.muted)
-                    .child(div().flex_none().w(px(CHECK_WIDTH)))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .pl(px(CHECK_WIDTH + CELL_PADDING))
-                            .font_family(mono.clone())
-                            .child(format!(
-                                "{} more folders in this group \u{b7} {}",
-                                group.folders.len() - GROUP_ROWS,
-                                format_bytes(more)
-                            )),
+                            .id("explorer-usage-cleanup-empty")
+                            .text_color(colors.muted)
+                            .child(
+                                "Nothing to clean up here: no build output, dependency folder or cache.",
+                            ),
                     ),
-            );
-        }
+            )
+        };
+        return table.children(progress_line(session, cx));
     }
+    let groups = Arc::clone(&session.cleanup);
+    let lines = Arc::new(lines(&groups, |path| session.is_marked(path)));
+    let root = session.analysis_root.clone();
+    let weak = weak.clone();
     let _ = this;
-    table.child(rows)
+    let count = lines.len();
+    let list = gpui::uniform_list(
+        "explorer-usage-cleanup-rows",
+        count,
+        move |range, _window, cx: &mut App| {
+            range
+                .filter_map(|index| lines.get(index))
+                .filter_map(|line| match *line {
+                    Line::Group { group, state } => groups
+                        .get(group)
+                        .map(|row| group_line(group, row, state, walking, &weak, cx)),
+                    Line::Folder {
+                        group,
+                        folder,
+                        checked,
+                    } => groups
+                        .get(group)
+                        .and_then(|row| row.folders.get(folder))
+                        .map(|row| folder_line(row, &root, checked, &weak, cx)),
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .flex_1()
+    .min_h_0()
+    .track_scroll(&session.cleanup_scroll.clone());
+    let _ = mono;
+    table.child(list).children(progress_line(session, cx))
+}
+
+/// The line under the list while the walk runs: how many of the folder's
+/// children are done, as the treemap's own progress line says it (Bolt's
+/// `Progress` with the count in mono beside it).
+fn progress_line(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui::AnyElement> {
+    let (done, total) = session.children_measured()?;
+    if total == 0 {
+        return None;
+    }
+    let colors = bolt::colors(cx);
+    let label = format!("{done} of {total} measured");
+    Some(
+        div()
+            .id("explorer-usage-cleanup-progress")
+            .flex_none()
+            .h(px(18.0))
+            .my(px(8.0))
+            .px(px(CELL_PADDING))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Progress::new(
+                        "explorer-usage-cleanup-progress-bar",
+                        done as f32 / total as f32,
+                    )
+                    .label(label.clone()),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(bolt::fonts::editor_family(cx))
+                    .text_size(px(12.0))
+                    .text_color(colors.muted)
+                    .child(label),
+            )
+            .into_any_element(),
+    )
+}
+
+/// A group's header: a raised band between two rules, with the group's
+/// checkbox, its label, how many folders it holds, its safety note and, right,
+/// its items and its total (which says `so far` while the walk runs).
+fn group_line(
+    index: usize,
+    group: &CleanupGroupRow,
+    state: CheckState,
+    walking: bool,
+    weak: &WeakEntity<Explorer>,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let colors = bolt::colors(cx);
+    let mono = bolt::fonts::editor_family(cx);
+    let weak_for_group = weak.clone();
+    let paths: Vec<(PathBuf, u64)> = group
+        .folders
+        .iter()
+        .map(|folder| (folder.path.clone(), folder.bytes))
+        .collect();
+    let cell = |width: f32| {
+        div()
+            .flex_none()
+            .w(px(width))
+            .px(px(CELL_PADDING))
+            .text_right()
+            .font_family(mono.clone())
+            .text_size(px(12.0))
+    };
+    div()
+        .id(gpui::ElementId::Name(
+            format!("explorer-usage-cleanup-group-{index}").into(),
+        ))
+        .flex_none()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .bg(colors.raised)
+        .border_t_1()
+        .border_b_1()
+        .border_color(colors.line)
+        .child(
+            div()
+                .flex_none()
+                .w(px(CHECK_WIDTH))
+                .pl(px(CELL_PADDING))
+                .child(mark_box(state, cx).on_click(move |_event, _window, cx| {
+                    let on = state != CheckState::On;
+                    if let Err(error) = weak_for_group.update(cx, |this, cx| {
+                        for (path, bytes) in &paths {
+                            this.usage_set_mark(path, *bytes, on, cx);
+                        }
+                    }) {
+                        log::debug!("the cleanup tab outlived its explorer: {error}");
+                    }
+                })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .px(px(CELL_PADDING))
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(colors.strong)
+                .child(group.label)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(mono.clone())
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .child(format!(
+                            "{} {}",
+                            group.folders.len(),
+                            if group.folders.len() == 1 {
+                                "folder"
+                            } else {
+                                "folders"
+                            }
+                        )),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .text_color(colors.muted)
+                        .child(group.note()),
+                ),
+        )
+        .child(div().flex_none().w(px(HINT_WIDTH)))
+        .child(
+            cell(ITEMS_WIDTH)
+                .text_color(colors.strong)
+                .child(group.items.to_string()),
+        )
+        .child(
+            cell(MODIFIED_WIDTH)
+                .text_color(colors.muted)
+                .child(if walking { "so far" } else { "" }),
+        )
+        .child(
+            cell(SIZE_WIDTH)
+                .text_color(colors.strong)
+                .child(format_bytes(group.total)),
+        )
+        .into_any_element()
+}
+
+/// One folder of a group: indented under its header, on the panel's own
+/// surface, with a checkbox that marks it.
+fn folder_line(
+    folder: &CleanupFolderRow,
+    root: &Path,
+    checked: bool,
+    weak: &WeakEntity<Explorer>,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let colors = bolt::colors(cx);
+    let mono = bolt::fonts::editor_family(cx);
+    let weak_for_row = weak.clone();
+    let path = folder.path.clone();
+    let bytes = folder.bytes;
+    let relative = relative_path(root, &folder.path);
+    let cell = |width: f32| {
+        div()
+            .flex_none()
+            .w(px(width))
+            .px(px(CELL_PADDING))
+            .text_right()
+            .font_family(mono.clone())
+            .text_size(px(12.0))
+    };
+    div()
+        .id(gpui::ElementId::Name(
+            format!("explorer-usage-cleanup-row-{relative}").into(),
+        ))
+        .flex_none()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(colors.row_divider)
+        .when(checked, |row| row.bg(super::panel::selection_wash(cx)))
+        .child(
+            div()
+                .flex_none()
+                .w(px(CHECK_WIDTH + INDENT))
+                .pl(px(CELL_PADDING + INDENT))
+                .child(
+                    Checkbox::new(gpui::ElementId::Name(
+                        format!("explorer-usage-cleanup-box-{relative}").into(),
+                    ))
+                    .checked(checked)
+                    .aria_label(format!("Mark {}", folder.path.to_string_lossy()))
+                    .on_click(move |checked: &bool, _window, cx| {
+                        let on = *checked;
+                        if let Err(error) = weak_for_row.update(cx, |this, cx| {
+                            this.usage_set_mark(&path, bytes, on, cx);
+                        }) {
+                            log::debug!("the cleanup tab outlived its explorer: {error}");
+                        }
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .full_text(
+                    gpui::ElementId::Name(format!("explorer-usage-cleanup-path-{relative}").into()),
+                    relative.clone(),
+                )
+                .flex_1()
+                .min_w_0()
+                .px(px(CELL_PADDING))
+                .truncate()
+                .font_family(mono.clone())
+                .text_size(px(12.0))
+                .text_color(if checked {
+                    colors.strong
+                } else {
+                    colors.foreground
+                })
+                .child(relative.clone()),
+        )
+        .child(
+            div()
+                .full_text(
+                    gpui::ElementId::Name(format!("explorer-usage-cleanup-hint-{relative}").into()),
+                    folder.hint.clone(),
+                )
+                .flex_none()
+                .w(px(HINT_WIDTH))
+                .px(px(CELL_PADDING))
+                .truncate()
+                .text_size(px(12.0))
+                .text_color(colors.muted)
+                .child(folder.hint.clone()),
+        )
+        .child(
+            cell(ITEMS_WIDTH)
+                .text_color(colors.muted)
+                .child(folder.items.to_string()),
+        )
+        .child(
+            cell(MODIFIED_WIDTH)
+                .text_color(colors.muted)
+                .child(format_modified(folder.modified, &chrono::Local::now())),
+        )
+        .child(
+            cell(SIZE_WIDTH)
+                .text_color(colors.strong)
+                .child(format_bytes(folder.bytes)),
+        )
+        .into_any_element()
 }
 
 /// The three states of a group's checkbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckState {
+pub(crate) enum CheckState {
     Off,
     On,
     Mixed,

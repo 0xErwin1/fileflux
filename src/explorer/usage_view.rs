@@ -279,27 +279,7 @@ fn status(
     // many children are done because the final total is not known yet.
     let text = match session.page {
         TabPage::Usage => session.status_line(),
-        TabPage::Cleanup => {
-            let summary = session.marked_summary();
-            let reclaimable: u64 = session.cleanup.iter().map(|group| group.total).sum();
-            let folders: usize = session
-                .cleanup
-                .iter()
-                .map(|group| group.folders.len())
-                .sum();
-            let word = if folders == 1 { "folder" } else { "folders" };
-            format!(
-                "{} selected in {} {} \u{b7} {} reclaimable in {folders} {word}",
-                format_bytes(summary.bytes),
-                summary.count,
-                if summary.count == 1 {
-                    "folder"
-                } else {
-                    "folders"
-                },
-                format_bytes(reclaimable)
-            )
-        }
+        TabPage::Cleanup => cleanup_status(session),
     };
     let rules = match session.page {
         TabPage::Usage => div()
@@ -316,7 +296,7 @@ fn status(
             .child("only folders on the analysed volume count"),
     };
     let review = (session.page == TabPage::Cleanup).then(|| {
-        let enabled = session.marked_summary().count > 0;
+        let enabled = session.review_ready();
         let mut button = Button::new("explorer-usage-cleanup-review", "Review\u{2026}")
             .inline()
             .secondary();
@@ -343,6 +323,33 @@ fn status(
         .children(review)
         .child(rules.ml_auto())
         .into_any_element()
+}
+
+/// The Cleanup tab's status line: what is marked and what the finder found,
+/// `so far` while the walk runs, ending with the count of children measured
+/// the Usage tab's line ends with.
+pub(super) fn cleanup_status(session: &UsageSession) -> String {
+    let summary = session.marked_summary();
+    let reclaimable: u64 = session.cleanup.iter().map(|group| group.total).sum();
+    let folders: usize = session
+        .cleanup
+        .iter()
+        .map(|group| group.folders.len())
+        .sum();
+    let word = |count: usize| if count == 1 { "folder" } else { "folders" };
+    let mut text = format!(
+        "{} selected in {} {} \u{b7} {} reclaimable{} in {folders} {}",
+        format_bytes(summary.bytes),
+        summary.count,
+        word(summary.count),
+        format_bytes(reclaimable),
+        if session.is_walking() { " so far" } else { "" },
+        word(folders),
+    );
+    if let Some((done, total)) = session.children_measured() {
+        text.push_str(&format!(" \u{b7} {done} of {total} children measured"));
+    }
+    text
 }
 
 // --- the list ----------------------------------------------------------------

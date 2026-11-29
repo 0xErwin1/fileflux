@@ -755,3 +755,222 @@ fn a_deep_unreadable_folder_still_finishes_its_streamed_row() -> io::Result<()> 
     assert!(row.incomplete, "the row is flagged incomplete");
     Ok(())
 }
+
+// --- streamed cleanup candidates ----------------------------------------------
+
+/// Writes `bytes` of data at `path`, making the folders above it.
+fn put(path: &Path, bytes: usize) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, vec![7u8; bytes])
+}
+
+/// A tree of projects with every shape rule the finder has: a Cargo project and
+/// an npm project (with a nested `node_modules`), a `target` and a `build`
+/// with no manifest beside them, a virtualenv, a cache, a candidate of the
+/// root's own manifest and a plain folder.
+fn projects(root: &Path) -> io::Result<()> {
+    put(&root.join("Cargo.toml"), 10)?;
+    put(&root.join("target/debug/root.bin"), 70_000)?;
+    put(&root.join("rust_app/Cargo.toml"), 10)?;
+    put(&root.join("rust_app/src/main.rs"), 100)?;
+    put(&root.join("rust_app/target/debug/app.bin"), 300_000)?;
+    put(&root.join("rust_app/target/debug/deps/lib.rlib"), 120_000)?;
+    put(&root.join("web/package.json"), 10)?;
+    put(&root.join("web/src/index.js"), 100)?;
+    put(&root.join("web/node_modules/left-pad/index.js"), 40_000)?;
+    put(&root.join("web/node_modules/left-pad/package.json"), 10)?;
+    put(
+        &root.join("web/node_modules/left-pad/node_modules/inner/i.js"),
+        30_000,
+    )?;
+    put(&root.join("web/dist/bundle.js"), 50_000)?;
+    put(&root.join("docs/target/notes.txt"), 20_000)?;
+    put(&root.join("docs/build/page.html"), 20_000)?;
+    put(&root.join("py/venv/pyvenv.cfg"), 10)?;
+    put(&root.join("py/venv/lib/site.py"), 60_000)?;
+    put(&root.join("py/env/lib/site.py"), 60_000)?;
+    put(&root.join(".cache/blob.bin"), 80_000)?;
+    put(&root.join(".cache/target/inner.bin"), 5_000)?;
+    put(&root.join("plain/a.txt"), 1_000)?;
+    Ok(())
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .map(|rest| rest.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn analyzed(root: &Path) -> io::Result<(UsageTree, Partial)> {
+    let progress = UsageProgress::default();
+    match analyze(root, &AtomicBool::new(false), &progress)? {
+        UsageEnd::Done(tree) => Ok((tree, progress.snapshot())),
+        UsageEnd::Cancelled => Err(io::Error::other("cancelled")),
+    }
+}
+
+#[test]
+fn a_walk_streams_each_reclaimable_folder_with_its_final_size() -> io::Result<()> {
+    let scratch = Scratch::new("stream-candidates")?;
+    projects(scratch.path())?;
+    let (tree, partial) = analyzed(scratch.path())?;
+    let mut found: Vec<(String, classify::Reclaim)> = partial
+        .candidates
+        .iter()
+        .map(|candidate| (relative(scratch.path(), &candidate.path), candidate.reclaim))
+        .collect();
+    found.sort();
+    let expected = vec![
+        (".cache".to_owned(), classify::Reclaim::Cache),
+        ("py/venv".to_owned(), classify::Reclaim::PythonVenv),
+        ("rust_app/target".to_owned(), classify::Reclaim::CargoTarget),
+        ("target".to_owned(), classify::Reclaim::CargoTarget),
+        ("web/dist".to_owned(), classify::Reclaim::BuildOutput),
+        (
+            "web/node_modules".to_owned(),
+            classify::Reclaim::NodeModules,
+        ),
+    ];
+    assert_eq!(found, expected);
+    for candidate in partial.candidates.iter() {
+        let id = tree
+            .find(&candidate.path)
+            .ok_or_else(|| io::Error::other("candidate not in the tree"))?;
+        assert_eq!(
+            candidate.bytes,
+            tree.total(id),
+            "{}",
+            candidate.path.display()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_candidate_inside_a_candidate_is_never_streamed() -> io::Result<()> {
+    let scratch = Scratch::new("stream-nested")?;
+    projects(scratch.path())?;
+    let (_, partial) = analyzed(scratch.path())?;
+    let paths: Vec<String> = partial
+        .candidates
+        .iter()
+        .map(|candidate| relative(scratch.path(), &candidate.path))
+        .collect();
+    assert!(
+        !paths.iter().any(|path| path.contains("left-pad")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|path| path.starts_with(".cache/")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|path| path.starts_with("target/")),
+        "{paths:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_name_without_the_manifest_beside_it_is_not_a_candidate() -> io::Result<()> {
+    let scratch = Scratch::new("stream-shape")?;
+    projects(scratch.path())?;
+    let (_, partial) = analyzed(scratch.path())?;
+    let paths: Vec<String> = partial
+        .candidates
+        .iter()
+        .map(|candidate| relative(scratch.path(), &candidate.path))
+        .collect();
+    for refused in ["docs/target", "docs/build", "py/env", "plain"] {
+        assert!(
+            !paths.iter().any(|path| path == refused),
+            "{refused}: {paths:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_streamed_candidates_are_the_finished_cleanup_list() -> io::Result<()> {
+    let scratch = Scratch::new("stream-equals-finished")?;
+    projects(scratch.path())?;
+    let (tree, partial) = analyzed(scratch.path())?;
+    let key = |reclaim: classify::Reclaim, path: PathBuf, bytes: u64, items: u64, modified| {
+        (reclaim, path, bytes, items, modified)
+    };
+    let mut streamed: Vec<_> = partial
+        .candidates
+        .iter()
+        .map(|c| key(c.reclaim, c.path.clone(), c.bytes, c.items, c.modified))
+        .collect();
+    let mut finished = Vec::new();
+    for group in crate::core::insights::cleanup_candidates(&tree) {
+        for folder in group.folders {
+            finished.push(key(
+                group.reclaim,
+                tree.path_of(folder.id),
+                folder.bytes,
+                tree.item_count(folder.id),
+                tree.modified(folder.id),
+            ));
+        }
+    }
+    streamed.sort();
+    finished.sort();
+    assert!(!finished.is_empty());
+    assert_eq!(streamed, finished);
+    Ok(())
+}
+
+#[test]
+fn a_root_that_is_itself_a_cache_streams_each_child() -> io::Result<()> {
+    let scratch = Scratch::new("stream-root")?;
+    let root = scratch.path().join(".cache");
+    put(&root.join("one/a.bin"), 10_000)?;
+    put(&root.join("two/deep/b.bin"), 20_000)?;
+    let (tree, partial) = analyzed(&root)?;
+    let mut streamed: Vec<(PathBuf, u64)> = partial
+        .candidates
+        .iter()
+        .map(|candidate| (candidate.path.clone(), candidate.bytes))
+        .collect();
+    streamed.sort();
+    let mut finished: Vec<(PathBuf, u64)> = crate::core::insights::cleanup_candidates(&tree)
+        .into_iter()
+        .flat_map(|group| group.folders)
+        .map(|folder| (tree.path_of(folder.id), folder.bytes))
+        .collect();
+    finished.sort();
+    assert_eq!(finished.len(), 2);
+    assert_eq!(streamed, finished);
+    Ok(())
+}
+
+#[test]
+fn a_streamed_candidate_remembers_the_manifest_beside_it() -> io::Result<()> {
+    let scratch = Scratch::new("stream-beside")?;
+    projects(scratch.path())?;
+    let (_, partial) = analyzed(scratch.path())?;
+    let web = partial
+        .candidates
+        .iter()
+        .find(|candidate| candidate.path.ends_with("web/node_modules"))
+        .ok_or_else(|| io::Error::other("no node_modules streamed"))?;
+    assert!(web.has_beside("package.json"));
+    assert!(!web.has_beside("Cargo.toml"));
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_walk_streams_nothing_it_did_not_finish() -> io::Result<()> {
+    let scratch = Scratch::new("stream-cancel")?;
+    projects(scratch.path())?;
+    let cancel = AtomicBool::new(true);
+    let progress = UsageProgress::default();
+    let end = analyze(scratch.path(), &cancel, &progress)?;
+    assert!(matches!(end, UsageEnd::Cancelled));
+    assert!(progress.snapshot().candidates.is_empty());
+    Ok(())
+}

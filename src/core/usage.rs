@@ -45,7 +45,7 @@ use std::num::NonZeroU32;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arena::{Arena, Node};
@@ -351,12 +351,7 @@ impl UsageTree {
     /// the files folded into the bucket included.
     #[must_use]
     pub fn modified(&self, dir: NodeId) -> Option<SystemTime> {
-        let nanos = self.node(dir)?.modified_ns();
-        Some(if nanos >= 0 {
-            UNIX_EPOCH + Duration::from_nanos(nanos.unsigned_abs())
-        } else {
-            UNIX_EPOCH - Duration::from_nanos(nanos.unsigned_abs())
-        })
+        Some(system_time_of(self.node(dir)?.modified_ns()))
     }
 
     /// The name of one item of a folder, as the disk has it; empty for the
@@ -558,6 +553,83 @@ pub struct Partial {
     pub bytes: u64,
     pub items: u64,
     pub incomplete: bool,
+    /// The cleanup candidates whose subtree the walk has finished, in the
+    /// order they finished. Shared, so a snapshot of an unchanged list costs a
+    /// reference count.
+    pub candidates: Arc<Vec<StreamedCandidate>>,
+}
+
+/// A folder the cleanup finder recognises, reported by the walk the moment
+/// its own subtree is fully measured, so its size is final. It is a topmost
+/// candidate: nothing inside a streamed candidate is ever streamed itself,
+/// as in [`crate::core::insights::cleanup_candidates`], whose list replaces
+/// the streamed one when the walk ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamedCandidate {
+    /// Why its space can be had back.
+    pub reclaim: classify::Reclaim,
+    pub path: PathBuf,
+    /// Allocated bytes of the whole subtree, hard links counted once.
+    pub bytes: u64,
+    /// Entries below it.
+    pub items: u64,
+    /// The newest modified time in the subtree.
+    pub modified: Option<SystemTime>,
+    /// The [`MARKER_NAMES`] the folder holding it has, as the walk recorded
+    /// them.
+    parent_markers: u32,
+}
+
+impl StreamedCandidate {
+    /// A candidate whose folder is beside the entries named in `beside`
+    /// (only [`MARKER_NAMES`] are kept, as in the walk).
+    #[must_use]
+    pub fn new(
+        reclaim: classify::Reclaim,
+        path: PathBuf,
+        bytes: u64,
+        items: u64,
+        modified: Option<SystemTime>,
+        beside: &[&str],
+    ) -> Self {
+        let parent_markers = MARKER_NAMES
+            .iter()
+            .enumerate()
+            .filter(|(_, marker)| beside.contains(marker))
+            .fold(0, |flags, (index, _)| flags | 1 << index);
+        Self {
+            reclaim,
+            path,
+            bytes,
+            items,
+            modified,
+            parent_markers,
+        }
+    }
+
+    /// Whether the folder holding the candidate has a direct entry named
+    /// `name`; like [`UsageTree::has_entry`], only [`MARKER_NAMES`] answer.
+    #[must_use]
+    pub fn has_beside(&self, name: &str) -> bool {
+        marker_in(self.parent_markers, name)
+    }
+}
+
+/// A modification time stored as nanoseconds since the epoch.
+fn system_time_of(nanos: i64) -> SystemTime {
+    if nanos >= 0 {
+        UNIX_EPOCH + Duration::from_nanos(nanos.unsigned_abs())
+    } else {
+        UNIX_EPOCH - Duration::from_nanos(nanos.unsigned_abs())
+    }
+}
+
+/// Whether the marker flags `markers` hold the entry `name`.
+fn marker_in(markers: u32, name: &str) -> bool {
+    MARKER_NAMES
+        .iter()
+        .position(|marker| *marker == name)
+        .is_some_and(|index| index < u32::BITS as usize && markers & (1 << index) != 0)
 }
 
 impl Partial {
@@ -619,6 +691,11 @@ impl UsageProgress {
                 row.incomplete |= incomplete;
             }
         });
+    }
+
+    /// A cleanup candidate's subtree was counted: its size is final.
+    pub(crate) fn found(&self, candidate: StreamedCandidate) {
+        self.update(|partial| Arc::make_mut(&mut partial.candidates).push(candidate));
     }
 
     /// The top-level child behind `row` was counted: its numbers are final.
