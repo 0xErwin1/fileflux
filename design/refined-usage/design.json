@@ -1,5 +1,5 @@
 {
-  "title": "Refined shell: the app's seven disk-usage and explorer states",
+  "title": "Refined shell: the app's eight disk-usage and explorer states",
   "brief": "Each artboard is a state of the running app at its 1398x875 viewport, drawn from design/system.md: the desk, 290px sidebar, 50px toolbar, 44px subbar, 300px details panel and 38px status bar are measured from the app; the disk usage bodies (Rings, Treemap, findings panel, Cleanup tab, review dialog) use the app's own layouts. Nothing in an artboard is invented: every element carries data-component naming an entry in design/system.md, and the treemap is a specified pattern of flat quads filled by kind (the documented kind ladder, lighter with depth) and separated by 1px of --background, drawn on a home-sized tree (880 GB, thousands of folders, six levels).",
   "feature": "odd/tasks/usage-treemap.md",
   "artboards": [
@@ -49,6 +49,13 @@
       "file": "07-treemap-measuring.html",
       "title": "Disk usage: the treemap while the walk measures",
       "tradeoff": "The folders counted so far appear as top-level tiles and grow as they finish, so the map is useful before the walk ends; the folders not touched yet are counted in the text, never drawn, and the cost is that every tile still moves until the last row arrives",
+      "width": 1398,
+      "height": 875
+    },
+    {
+      "file": "08-cleanup-measuring.html",
+      "title": "Disk usage: the Cleanup tab while the walk measures",
+      "tradeoff": "Groups appear and grow as each candidate's subtree finishes, so the tab is useful before the walk ends and every listed size is final and markable; the group totals say so far and Review waits for the end, and the cost is that groups still reorder until the last folder lands",
       "width": 1398,
       "height": 875
     }

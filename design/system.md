@@ -656,20 +656,64 @@ While the walk runs there is nothing to list yet: `Worth a look` shows one line 
 mono 12 `--muted` copy, `Measuring…` — the words the empty list and the Rings hole
 already use — instead of the empty state, and a stopped walk shows
 `Not checked: the walk stopped before it ended.`, because nothing was checked
-(`panel.rs` `findings_note`). `Review…` is enabled only when a mark waits for it; at
-zero marks it is disabled through Bolt's own disabled state (fill and content at
+(`panel.rs` `findings_note`). `Review…` is enabled only when a mark waits for it and the walk is over; at
+zero marks, or while measuring, it is disabled through Bolt's own disabled state (fill and content at
 45 %, `crates/bolt/src/tokens.rs:352`), which is what the panel's `Marked` block
 draws while measuring and before any mark (`panel.rs` `review_ready`).
 
-### Cleanup table — `src/explorer/usage/cleanup.rs:36-48, 180-460`
+### Cleanup table — `src/explorer/usage/cleanup.rs`
 
-34 px header: `Folder`, `Project marker`, `Items`, `Last modified`, `Size on disk`, 12
-px/600 `--muted`, 12 px padding, fixed column widths (40 check, 180 hint, 96 items, 126
-modified, 116 size), 1 px `--line` beneath. Group row: 34 px, 1 px `--line` above and
-below; `GroupCheckbox`, label 13/600 `--strong`, folder count mono 12, the safety note
-12 `--muted`. Folder row: 28 px, `--row-divider` bottom, `Checkbox`, relative path mono
-12, marker 12 `--muted`, items/date mono 12 `--muted` right, size mono 12 `--strong`
-right; a marked row takes the `--selected-item` wash.
+34 px column header: `Folder`, `Project marker`, `Items`, `Last modified`, `Size on
+disk`, 12 px/600 `--muted`, 12 px padding, fixed column widths (40 check, 180 hint, 96
+items, 126 modified, 116 size), 1 px `--line` beneath. Under it the table is one
+virtualized list (`uniform_list`) of **31 px rows**, Bolt's `Grid` row height: a
+virtualized list needs one row height, and the group rows and the folder rows share it.
+
+The two row kinds must read apart at a glance, so they differ in surface, weight and
+indent, never in a new style:
+
+- **Group header** — a `--raised` band (the surface cards and menus use) between two 1 px
+  `--line` rules. `GroupCheckbox`, the label 13/600 `--strong`, the folder count mono
+  12 `--strong`, the safety note 12 `--muted`; the group's item count and its total
+  size sit right in the `Items` and `Size on disk` columns, mono 12 `--strong`.
+- **Folder row** — the `--panel` surface of the island, a 1 px `--row-divider` beneath,
+  and **indented one cell padding (12 px)** under its header: the `Checkbox` and the
+  path start 12 px right of the header's box and label. Relative path mono 12
+  `--foreground`, marker 12 `--muted`, items and date mono 12 `--muted` right, size
+  mono 12 `--strong` right; a marked row takes the `--selected-item` wash.
+
+**Every folder of a group is listed**, in the finished and in the measuring state:
+there is no "N more folders" row and no limit per group. The list scrolls and draws
+only the rows in view, so a group of hundreds of `node_modules` stays smooth.
+
+**Measuring state** (`design/refined-usage/08-cleanup-measuring.html`). The tab is not
+empty while the walk runs, like the treemap and the Rings it sits beside. A folder
+the finder recognises is listed **when its own subtree is fully measured**, so its size
+is final the moment it appears (never a growing number): groups appear and grow as
+candidates are found, and only the topmost folder of a nest is listed, as in the
+finished list. Because a listed size is final, its row is **markable at once** (the
+same `Checkbox`, the same marks the Usage tab and the findings panel share). What
+changes while measuring:
+
+- the group's total says **so far**: mono 12 `--muted` `so far` in the group's
+  `Last modified` cell, right-aligned beside the total (the cell is empty on a
+  group row otherwise, so no column changes width);
+- a **progress line** under the list, the Treemap's own (`cleanup-progress`: Bolt's
+  `Progress`, 4 px, with `N of N measured` in mono 12 `--muted` beside it, rule 10),
+  the same count the treemap and the status line say (`session.rs`
+  `children_measured`);
+- the footer's line says `reclaimable so far in N folders` and ends with the
+  `N of N children measured` count, like the Usage tab's; `Review…` is disabled
+  until the walk ends, because removing a folder while the walk may still be inside it
+  would change the totals under it (`session.rs` `review_ready`). Marks made meanwhile
+  are kept and counted in the footer;
+- no empty copy is shown before the first candidate: the table has its header, the
+  progress line says how far the walk is, and a walk that ends without candidates ends
+  in `Nothing to clean up here: …`.
+
+When the walk ends, the streamed list is replaced by the one worked out from the
+finished tree; the two hold the same folders, so the rows only settle in order.
+A stopped walk keeps the candidates it found.
 
 ### Review dialog — `src/explorer/usage/review.rs:38-205`
 
@@ -726,7 +770,7 @@ option cells). Everything else on a screen is a listed component.
 
 ## Artboard component names
 
-Every `data-component` value used by `design/refined-usage/01-07`, and the entry it
+Every `data-component` value used by `design/refined-usage/01-08`, and the entry it
 instantiates. A name absent from this table does not belong in an artboard.
 
 | `data-component` | Entry in this file |
@@ -741,6 +785,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `checkbox-on` | Checkbox (component): checked |
 | `cleanup-group` | Cleanup table: group row |
 | `cleanup-header` | Cleanup table: header row |
+| `cleanup-progress` | Cleanup table: progress line while measuring |
 | `cleanup-row` | Cleanup table: folder row |
 | `cleanup-table` | Cleanup table (app pattern) |
 | `details-hint` | Details panel: empty-selection hint |
@@ -754,6 +799,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `finding-row` | Findings panel: finding row |
 | `findings-list` | Findings panel: Worth a look list |
 | `findings-panel` | Findings panel (app pattern) |
+| `group-checkbox-mixed` | GroupCheckbox (derived): some folders of the group marked |
 | `group-checkbox-off` | GroupCheckbox (derived): unchecked |
 | `group-checkbox-on` | GroupCheckbox (derived): checked |
 | `icon-button` | Button (component) — icon-only, ghost/secondary |
