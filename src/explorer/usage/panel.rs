@@ -4,9 +4,10 @@
 //! The facts come from [`fileflux::core::classify`] and
 //! [`fileflux::core::insights`]; this module decides what the panel says and
 //! draws it in the design's 320 px column: blocks separated by `--divider`
-//! rows, a mono 16 size for the selection, the progress rule for the disk
+//! rows, a mono 16 size for the selection, Bolt's `Progress` for the volume
 //! meter, and one filled control — Review… — as rule 4 of `design/system.md`
-//! allows.
+//! allows. The text of every row carries the line height the artboard sets, so
+//! the panel keeps its rhythm instead of the text engine's default leading.
 //!
 //! A mark is a folder the user means to review, never a command: the panel only
 //! offers Review…, and the review dialog is where anything is removed.
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bolt::controls::{Button, Checkbox};
-use bolt::primitives::Icon;
+use bolt::primitives::{Icon, Progress, Text, TextVariant};
 use bolt::tokens::{ChromeColors, Spacing};
 use fileflux::core::classify::{self, Kind, Reclaim};
 use fileflux::core::insights::{self, Finding};
@@ -36,12 +37,24 @@ use crate::explorer::view::Explorer;
 /// can judge in one look.
 pub(crate) const FINDINGS_LIMIT: usize = 8;
 
-/// The width of the column, the padding inside it, and the height of the
-/// progress rule.
+/// The width of the column, the padding inside it, and the side of a kind
+/// swatch.
 const PANEL_WIDTH: f32 = 320.0;
 const PANEL_PADDING: f32 = 14.0;
 const SWATCH: f32 = 8.0;
-const METER_HEIGHT: f32 = 3.0;
+/// The size of the panel's section label: the app's own sentence-case label,
+/// smaller than Bolt's `Label` role (11 px, uppercase Archivo Expanded), which
+/// the sidebar and this panel do not use (`design/system.md` > Findings panel,
+/// rule 6).
+const SECTION_LABEL_SIZE: f32 = 10.5;
+/// The line heights of the panel's text, from the artboard's `05` panel: the
+/// design sets them, so the rows keep its rhythm instead of the text engine's
+/// default leading, which is three pixels taller per row.
+const SECTION_LABEL_LINE: f32 = 14.0;
+const PATH_LINE: f32 = 16.0;
+const NAME_LINE: f32 = 18.0;
+const SIZE_LINE: f32 = 20.0;
+const TEXT_LINE: f32 = 16.0;
 
 /// One line of "Worth a look": where it is, how much it holds and why it is
 /// listed.
@@ -192,15 +205,19 @@ pub(crate) fn render(
     panel.child(marked_block(this, session, cx))
 }
 
-/// The uppercase section label of the design.
+/// The section label of the design: Bolt's text role machinery, with the
+/// app panel's own sentence-case size and weight.
 fn section(text: &'static str, cx: &mut Context<Explorer>) -> gpui::AnyElement {
     let colors = bolt::colors(cx);
     div()
         .flex_none()
-        .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::EXTRA_BOLD)
-        .text_color(colors.muted)
-        .child(text)
+        .line_height(px(SECTION_LABEL_LINE))
+        .child(
+            Text::new(TextVariant::Body, text)
+                .font_size(px(SECTION_LABEL_SIZE))
+                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                .text_color(colors.muted),
+        )
         .into_any_element()
 }
 
@@ -229,6 +246,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
             div()
                 .font_family(mono.clone())
                 .text_size(px(12.0))
+                .line_height(px(PATH_LINE))
                 .text_color(colors.muted)
                 .truncate()
                 .child(session.relative(&facts.path)),
@@ -238,6 +256,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                 .flex()
                 .items_center()
                 .gap(px(10.0))
+                .line_height(px(NAME_LINE))
                 .child(
                     div()
                         .flex_1()
@@ -261,7 +280,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                                 .flex_none()
                                 .w(px(SWATCH))
                                 .h(px(SWATCH))
-                                .bg(kind_fill(facts.kind, 1, cx)),
+                                .bg(kind_fill(facts.kind, 0, cx)),
                         )
                         .child(facts.kind.label()),
                 ),
@@ -271,6 +290,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                 .flex()
                 .items_baseline()
                 .gap(px(10.0))
+                .line_height(px(SIZE_LINE))
                 .child(
                     div()
                         .font_family(mono.clone())
@@ -292,6 +312,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
             .flex()
             .items_baseline()
             .gap(px(10.0))
+            .line_height(px(TEXT_LINE))
             .child(
                 div()
                     .flex_1()
@@ -399,6 +420,7 @@ fn findings_block(
                                 .flex()
                                 .items_baseline()
                                 .gap(px(8.0))
+                                .line_height(px(TEXT_LINE))
                                 .child(
                                     div()
                                         .flex_1()
@@ -421,6 +443,7 @@ fn findings_block(
                             div()
                                 .font_family(mono.clone())
                                 .text_size(px(12.0))
+                                .line_height(px(TEXT_LINE))
                                 .text_color(colors.foreground)
                                 .truncate()
                                 .child(relative),
@@ -442,27 +465,17 @@ fn marked_block(
     let summary = session.marked_summary();
     let projection = session.projection();
     let total = session.volume_total;
+    // How much of the volume the analysis sits on is in use. Bolt's `Progress`
+    // is the documented meter: a 4 px track of tint at 25 % and one tint fill,
+    // with the numbers beside it rather than on it (rule 10).
     let used = match (total, projection.free) {
         (Some(total), Some(free)) if total > 0 => {
             ((total - free.min(total)) as f64 / total as f64) as f32
         }
         _ => 0.0,
     };
-    let reclaim = match total {
-        Some(total) if total > 0 => (summary.bytes as f64 / total as f64) as f32,
-        _ => 0.0,
-    };
-    let mut meter = div()
-        .id("explorer-usage-panel-meter")
-        .flex_none()
-        .h(px(METER_HEIGHT))
-        .w_full()
-        .flex()
-        .bg(colors.line);
-    meter = meter.child(div().h_full().w(gpui::relative(used)).bg(colors.info));
-    if summary.bytes > 0 {
-        meter = meter.child(div().h_full().w(gpui::relative(reclaim)).bg(colors.success));
-    }
+    let meter = Progress::new("explorer-usage-panel-meter", used)
+        .label(format!("{:.0}% of the volume in use", used * 100.0));
     let folder_word = if summary.count == 1 {
         "folder"
     } else {
@@ -483,6 +496,7 @@ fn marked_block(
                 .flex()
                 .items_baseline()
                 .gap(px(10.0))
+                .line_height(px(TEXT_LINE))
                 .text_size(px(12.0))
                 .text_color(colors.muted)
                 .child(format!("{} {folder_word}", summary.count))
@@ -501,6 +515,7 @@ fn marked_block(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
+                .line_height(px(TEXT_LINE))
                 .font_family(mono.clone())
                 .text_size(px(12.0))
                 .text_color(colors.muted)
@@ -523,7 +538,9 @@ fn marked_block(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.0))
+                .line_height(px(TEXT_LINE))
+                .text_size(px(11.0))
+                .font_family(mono.clone())
                 .text_color(colors.warning)
                 .child(
                     Icon::new(icon(gpui_kit_assets::IconName::TriangleAlert))

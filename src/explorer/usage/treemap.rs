@@ -121,13 +121,18 @@ pub(crate) struct TreemapCache {
 /// The drawn limits, from the artboard: a 22 px name band for the top level, a
 /// 16 px label row deeper, at most 96 children per folder and no tile thinner
 /// than a few pixels.
+///
+/// The padding is the space a tile leaves around itself, and the map paints a
+/// 3 px background gutter inside it (see `treemap_view`). Five pixels per side
+/// leave the documented gutter visible between two siblings and around every
+/// tile without the parent's hairline peeking between them.
 pub(crate) fn options() -> Options {
     Options {
         max_depth: 4,
         max_children: 96,
         min_tile: 6.0,
-        padding: 1.0,
-        padding_outer: 3.0,
+        padding: 5.0,
+        padding_outer: 5.0,
         header: 22.0,
         header_inner: 16.0,
         header_min_width: 44.0,
@@ -184,5 +189,27 @@ impl TreemapCache {
         (0..self.graph.child_count(self.graph.root()))
             .filter_map(|index| self.graph.child(self.graph.root(), index))
             .find(|id| self.graph.path_of(*id) == path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drawn_limits_are_the_artboards() {
+        let options = options();
+        // `design/refined-usage/05`: a 22 px name band at the top level, a
+        // 16 px label row deeper, at most 96 children per folder.
+        assert!((options.header - 22.0).abs() < f32::EPSILON);
+        assert!((options.header_inner - 16.0).abs() < f32::EPSILON);
+        assert_eq!(options.max_children, 96);
+        assert_eq!(options.header_min_width, 44.0);
+        // Every tile paints a 3 px background gutter outward from its own
+        // rectangle, so the padding has to leave room for it on both sides of
+        // two siblings: any less and the gutters would cover the parent's
+        // hairline and the mosaic would read as one surface.
+        assert!(options.padding > 3.0, "the gutter would swallow the border");
+        assert!(options.padding_outer > 3.0, "the map's edge needs it too");
     }
 }

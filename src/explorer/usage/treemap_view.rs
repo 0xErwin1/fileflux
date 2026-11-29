@@ -12,17 +12,24 @@
 //! so a label never swallows a click.
 //!
 //! Every colour is a Bolt token or the documented kind ladder of
-//! `design/system.md` ("Not in Bolt > Treemap"): the kind's semantic colour
+//! `design/system.md` ("App patterns > Treemap"): the kind's semantic colour
 //! mixed over the panel at 24, 34 or 46 % by depth, the reclaimable hatch at
 //! 10 % of the strong text colour. No new size, radius or hue enters the
 //! system here, and the sizes are the artboard's: a 22 px name band for the
 //! top level, a 16 px label row deeper.
+//!
+//! A tile is a Bolt surface, not a coloured rectangle: a `--panel` fill, a 1 px
+//! `--line` hairline, one of the two documented control cuts, and a 3 px
+//! `--background` gutter around it, so the mosaic reads as nested panels on the
+//! map's field. The kind is an 8 px swatch in the tile's name band; the body
+//! stays `--panel` and carries the hatch when the tile's space can be had back.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bolt::controls::Button;
-use bolt::tokens::ChromeColors;
+use bolt::primitives::Chamfer;
+use bolt::tokens::{ChamferCut, ChromeColors};
 use fileflux::core::classify::{Kind, Reclaim};
 use fileflux::core::places::format_bytes;
 use fileflux::core::treemap::{Rect, Size, TileId, Transition, View};
@@ -46,10 +53,19 @@ const LEGEND_HEIGHT: f32 = 18.0;
 /// The height of a top-level name band and of a deeper label row.
 const BAND_HEIGHT: f32 = 22.0;
 const SLIM_HEIGHT: f32 = 16.0;
+/// The background gutter every tile leaves around itself: the field shows
+/// through it, so two siblings stand three pixels apart and a child floats
+/// inside its parent instead of sharing its surface.
+const GUTTER: f32 = 3.0;
+/// The padding of a name band, and the gap between its swatch, name and size.
+const BAND_PADDING: f32 = 8.0;
+const BAND_GAP: f32 = 6.0;
+/// The kind swatch at the start of a name band.
+const SWATCH: f32 = 8.0;
+/// The narrowest band that still names its tile with a size beside the name.
+const SIZE_MIN_WIDTH: f32 = 110.0;
 /// The narrowest tile that keeps a label: below this the text would be a smear.
 const LABEL_MIN_WIDTH: f32 = 44.0;
-/// The label padding, which is also the gap between a name and its size.
-const LABEL_PADDING: f32 = 6.0;
 /// How long one region change takes. The app has no reduced-motion setting, so
 /// the animation is kept short enough to read as a transition, not a move.
 pub(crate) const ANIMATION: Duration = Duration::from_millis(140);
@@ -143,8 +159,8 @@ struct Drawn {
     name: String,
     bytes: u64,
     items: u64,
-    /// The kind ladder's fill for this tile, computed once per frame.
-    fill: Hsla,
+    /// The kind swatch of this tile, on the design's ladder by depth.
+    swatch: Hsla,
     reclaim: Option<Reclaim>,
     /// How many children the tile folds into itself, for the "Others" tile.
     others: Option<usize>,
@@ -164,7 +180,9 @@ struct Marks {
 /// available.
 #[derive(Clone, Copy)]
 struct Palette {
+    background: Hsla,
     panel: Hsla,
+    line: Hsla,
     hover: Hsla,
     strong: Hsla,
     tint: Hsla,
@@ -179,7 +197,9 @@ pub(crate) fn render(
     let colors = bolt::colors(cx);
     let size = session.map_size();
     let palettes = Palette {
+        background: colors.background,
         panel: colors.panel,
+        line: colors.line,
         hover: colors.hover,
         strong: colors.strong,
         tint: ChromeColors::tint(cx.theme()),
@@ -246,8 +266,6 @@ pub(crate) fn render(
         .flex()
         .flex_col()
         .gap(px(MAP_GAP))
-        .border_r_1()
-        .border_color(colors.line)
         .child(header(session, cx))
         .child(body)
         .child(legend(cx))
@@ -289,7 +307,7 @@ fn drawn_tiles(session: &UsageSession, size: Size, cx: &mut Context<Explorer>) -
             name,
             bytes,
             items,
-            fill: kind_fill(kind, tile.depth, cx),
+            swatch: kind_fill(kind, tile.depth, cx),
             reclaim: tile.id.and_then(|id| cache.graph.reclaim(id)),
             others,
             rect_index: index,
@@ -298,30 +316,50 @@ fn drawn_tiles(session: &UsageSession, size: Size, cx: &mut Context<Explorer>) -
     drawn
 }
 
+/// The height of a tile's name band: the design's 22 px top level row and
+/// 16 px deeper one, or none when the tile has no room for the row.
+fn band_height(tile: &Drawn, screen: Rect) -> f32 {
+    let band = if tile.band { BAND_HEIGHT } else { SLIM_HEIGHT };
+    if screen.w < LABEL_MIN_WIDTH || screen.h < band + 2.0 {
+        0.0
+    } else {
+        band
+    }
+}
+
 fn tile_label(tile: &Drawn, view: View, cx: &mut Context<Explorer>) -> Option<gpui::AnyElement> {
     let colors = bolt::colors(cx);
     let screen = view.project(tile.rect);
-    let height = if tile.band { BAND_HEIGHT } else { SLIM_HEIGHT };
-    if screen.w < LABEL_MIN_WIDTH || screen.h < height + 2.0 {
+    let height = band_height(tile, screen);
+    if height <= 0.0 {
         return None;
     }
     let mono = bolt::fonts::editor_family(cx);
+    // The band sits inside the tile's hairline, so its text starts one pixel in
+    // and keeps the design's 8 px padding; the swatch leads it.
     let mut row = div()
         .id(gpui::ElementId::Name(
             format!("explorer-usage-tile-{}", tile.rect_index).into(),
         ))
         .absolute()
-        .left(px(screen.x))
-        .top(px(screen.y))
-        .w(px(screen.w))
-        .h(px(height))
+        .left(px(screen.x + 1.0))
+        .top(px(screen.y + 1.0))
+        .w(px((screen.w - 2.0).max(0.0)))
+        .h(px(height - 1.0))
         .flex()
         .items_center()
-        .gap(px(LABEL_PADDING))
-        .px(px(LABEL_PADDING))
+        .gap(px(BAND_GAP))
+        .px(px(BAND_PADDING))
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_color(colors.strong);
+        .text_color(colors.strong)
+        .child(
+            div()
+                .flex_none()
+                .w(px(SWATCH))
+                .h(px(SWATCH))
+                .bg(tile.swatch),
+        );
     row = if tile.band {
         row.text_size(px(13.0))
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -329,7 +367,7 @@ fn tile_label(tile: &Drawn, view: View, cx: &mut Context<Explorer>) -> Option<gp
         row.font_family(mono.clone()).text_size(px(12.0))
     };
     let mut element = row.child(div().flex_1().min_w_0().truncate().child(tile.name.clone()));
-    if tile.band && screen.w > LABEL_MIN_WIDTH * 2.0 {
+    if tile.band && screen.w >= SIZE_MIN_WIDTH {
         element = element.child(
             div()
                 .flex_none()
@@ -405,7 +443,7 @@ fn items_label(count: u64) -> String {
 /// reclaimable hatch.
 fn legend(cx: &mut Context<Explorer>) -> gpui::AnyElement {
     let colors = bolt::colors(cx);
-    let neutral = kind_fill(Kind::Other, 1, cx);
+    let neutral = kind_fill(Kind::Other, 0, cx);
     let hatch_colour = colors.strong.opacity(HATCH_ALPHA);
     let mut row = div()
         .id("explorer-usage-map-legend")
@@ -428,30 +466,31 @@ fn legend(cx: &mut Context<Explorer>) -> gpui::AnyElement {
                         .flex_none()
                         .w(px(8.0))
                         .h(px(8.0))
-                        .bg(kind_fill(kind, 1, cx)),
+                        .bg(kind_fill(kind, 0, cx)),
                 )
                 .child(kind.label()),
         );
     }
+    // The legend's swatch is the tile's hatch at 8 px: the same stripe
+    // geometry, so what the legend promises is what the map draws.
     let hatch = canvas(
         |bounds, _window, _cx| bounds,
         move |bounds, _state, window, _cx| {
-            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let rect = (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            );
             window.paint_quad(gpui::fill(bounds, neutral));
-            window.paint_layer(bounds, |window| {
-                let mut steps = ((w + h) / HATCH_STEP).min(HATCH_LIMIT);
-                while steps > 0.0 {
-                    steps -= 1.0;
-                    let offset = steps * HATCH_STEP;
-                    let mut builder = PathBuilder::stroke(px(1.0));
-                    builder.move_to(point(px(x + offset - h), px(y)));
-                    builder.line_to(point(px(x + offset), px(y + h)));
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, hatch_colour);
-                    }
+            for (from, to) in hatch_stripes(rect) {
+                let mut builder = PathBuilder::stroke(px(1.0));
+                builder.move_to(point(px(from.0), px(from.1)));
+                builder.line_to(point(px(to.0), px(to.1)));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, hatch_colour);
                 }
-            });
+            }
         },
     )
     .flex_none()
@@ -503,11 +542,35 @@ fn mix(top: Hsla, bottom: Hsla, share: f32) -> Hsla {
     })
 }
 
+/// Every 45 degree hatch stripe of the rectangle `(x, y, w, h)`:
+///
+/// The stripes are the family `y = x - offset` at a `HATCH_STEP` spacing, each
+/// clipped to the rectangle, from the offset that touches the bottom left
+/// corner to the one that touches the top right. A hatch has to cover the whole
+/// tile -- the legend shows the same stripes at 8 px -- so the walk starts at
+/// the bottom-left corner and not at the diagonal, which would leave the
+/// bottom-left triangle of every tile bare.
+fn hatch_stripes(rect: (f32, f32, f32, f32)) -> Vec<((f32, f32), (f32, f32))> {
+    let (_, _, w, h) = rect;
+    let mut stripes = Vec::new();
+    if w <= 0.0 || h <= 0.0 {
+        return stripes;
+    }
+    let mut offset = 0.0;
+    while offset <= w + h && stripes.len() < HATCH_LIMIT as usize {
+        if let Some(one) = stripe(rect, offset) {
+            stripes.push(one);
+        }
+        offset += HATCH_STEP;
+    }
+    stripes
+}
+
 /// One 45 degree hatch stripe of the rectangle `(x, y, w, h)`, `offset` pixels
 /// down the diagonal, clipped to the rectangle.
 fn stripe(rect: (f32, f32, f32, f32), offset: f32) -> Option<((f32, f32), (f32, f32))> {
     let (x, y, w, h) = rect;
-    if w <= 0.0 || h <= 0.0 {
+    if w <= 0.0 || h <= 0.0 || offset < 0.0 {
         return None;
     }
     // The stripe runs 45 degrees down the rectangle, so entering and leaving
@@ -525,7 +588,31 @@ fn stripe(rect: (f32, f32, f32, f32), offset: f32) -> Option<((f32, f32), (f32, 
     (enter.0 <= leave.0 && enter.1 <= leave.1).then_some((enter, leave))
 }
 
-/// Paints the mosaic: every tile's fill and hatch, then hover, then the
+/// The rectangle `bounds` grown by `by` on every side.
+fn grown(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
+    Bounds {
+        origin: point(
+            px(f32::from(bounds.origin.x) - by),
+            px(f32::from(bounds.origin.y) - by),
+        ),
+        size: gpui::Size {
+            width: px(f32::from(bounds.size.width) + 2.0 * by),
+            height: px(f32::from(bounds.size.height) + 2.0 * by),
+        },
+    }
+}
+
+/// The cut of a tile: the library's two control cuts, a wider one at the top
+/// level and the keycap cut deeper.
+fn tile_cut(tile: &Drawn) -> Pixels {
+    if tile.band {
+        ChamferCut::CONTROL
+    } else {
+        ChamferCut::KEYCAP
+    }
+}
+
+/// Paints the mosaic: every tile's surface and hatch, then hover, then the
 /// selection and the keyboard ring over the subtree they belong to.
 fn paint_map(
     bounds: Bounds<Pixels>,
@@ -535,7 +622,7 @@ fn paint_map(
     palette: Palette,
     window: &mut Window,
 ) {
-    window.paint_quad(gpui::fill(bounds, palette.panel));
+    window.paint_quad(gpui::fill(bounds, palette.background));
     let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let on_screen = |rect: Rect| Bounds {
         origin: point(px(origin.0 + rect.x), px(origin.1 + rect.y)),
@@ -550,28 +637,47 @@ fn paint_map(
             continue;
         }
         let quad_bounds = on_screen(screen);
-        window.paint_quad(gpui::fill(quad_bounds, tile.fill));
+        // The gutter goes first and in the map's background, so a tile cuts its
+        // own frame out of its parent's surface instead of sharing it.
+        window.paint_quad(gpui::fill(grown(quad_bounds, GUTTER), palette.background));
+        Chamfer::new(tile_cut(tile))
+            .fill(palette.panel)
+            .border(palette.line)
+            .paint(quad_bounds, palette.panel, window);
+        let band = band_height(tile, screen);
+        if band > 0.0 {
+            let rule = Bounds {
+                origin: point(
+                    px(f32::from(quad_bounds.origin.x) + 1.0),
+                    px(f32::from(quad_bounds.origin.y) + band - 1.0),
+                ),
+                size: gpui::Size {
+                    width: px((screen.w - 2.0).max(0.0)),
+                    height: px(1.0),
+                },
+            };
+            window.paint_quad(gpui::fill(rule, palette.line));
+        }
         if tile.reclaim.is_some() {
             let hatch = palette.strong.opacity(HATCH_ALPHA);
-            let (x, y) = (origin.0 + screen.x, origin.1 + screen.y);
-            // The stripes are clipped to the tile by hand instead of painted
-            // into a layer: a layer sits above every fill of the frame, so a
-            // hatched parent would hatch its children too, and the mosaic
-            // would read as one mesh.
-            let mut offset = screen.h;
-            let end = screen.h + screen.w;
-            while offset < end {
-                if let Some((from, to)) = stripe((x, y, screen.w, screen.h), offset) {
-                    let mut builder = PathBuilder::stroke(px(1.0));
-                    builder.move_to(point(px(from.0), px(from.1)));
-                    builder.line_to(point(px(to.0), px(to.1)));
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, hatch);
-                    }
-                }
-                offset += HATCH_STEP;
-                if offset / HATCH_STEP > HATCH_LIMIT {
-                    break;
+            // The hatch covers the tile's body, under its name band, inside its
+            // hairline -- the same body the artboards draw it in. The stripes
+            // are clipped to that rectangle by hand instead of painted into a
+            // layer: a layer sits above every fill of the frame, so a hatched
+            // parent would hatch its children too, and the mosaic would read as
+            // one mesh.
+            let body = (
+                origin.0 + screen.x + 1.0,
+                origin.1 + screen.y + band,
+                (screen.w - 2.0).max(0.0),
+                (screen.h - band - 1.0).max(0.0),
+            );
+            for (from, to) in hatch_stripes(body) {
+                let mut builder = PathBuilder::stroke(px(1.0));
+                builder.move_to(point(px(from.0), px(from.1)));
+                builder.line_to(point(px(to.0), px(to.1)));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, hatch);
                 }
             }
         }
@@ -714,4 +820,59 @@ fn tooltip(
         card = card.child(div().text_color(colors.muted).child(reclaim.label()));
     }
     Some(card.into_any_element())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// Distance from `point` to the 45 degree line the stripe starts on.
+    fn distance(from: (f32, f32), point: (f32, f32)) -> f32 {
+        ((point.0 - from.0) - (point.1 - from.1)).abs() / std::f32::consts::SQRT_2
+    }
+
+    #[test]
+    fn the_hatch_covers_the_whole_tile() {
+        let rect = (0.0, 0.0, 240.0, 140.0);
+        let stripes = hatch_stripes(rect);
+        assert!(!stripes.is_empty(), "a tile gets some stripes");
+
+        for (from, to) in &stripes {
+            for end in [from, to] {
+                assert!(
+                    end.0 >= -0.01 && end.0 <= rect.2 + 0.01,
+                    "{end:?} leaves the tile sideways"
+                );
+                assert!(
+                    end.1 >= -0.01 && end.1 <= rect.3 + 0.01,
+                    "{end:?} leaves the tile vertically"
+                );
+            }
+        }
+
+        // The family is `HATCH_STEP` apart along the diagonal, so the farthest
+        // any point of the tile can be from a stripe is half a step -- and only
+        // if the stripes start at the bottom left corner, which is what makes
+        // the whole tile hatched instead of one triangle of it.
+        for x in [0.5, 1.0, 12.0, 60.0, 137.0, 239.0] {
+            for y in [0.5, 1.0, 9.0, 70.0, 133.0, 139.0] {
+                let nearest = stripes
+                    .iter()
+                    .map(|(from, _)| distance(*from, (x, y)))
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    nearest <= HATCH_STEP / 2.0,
+                    "({x}, {y}) lies {nearest} px from the nearest stripe"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_without_area_has_no_hatch() {
+        assert!(hatch_stripes((0.0, 0.0, 0.0, 10.0)).is_empty());
+        assert!(hatch_stripes((0.0, 0.0, 10.0, 0.0)).is_empty());
+        assert!(stripe((0.0, 0.0, 10.0, 10.0), -1.0).is_none());
+    }
 }

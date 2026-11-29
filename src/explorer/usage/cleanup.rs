@@ -8,22 +8,24 @@
 //! artboard `06-cleanup-tab` shows.
 //!
 //! The group checkbox is the one control Bolt does not carry: its `Checkbox`
-//! has no mixed state, so the group's box is drawn here from the same tokens
-//! (a 16 px box, `--line-2` at rest, `--tint` and the selection wash when on,
-//! a dash when only some folders of the group are marked), and the rows
-//! themselves use Bolt's checkbox.
+//! has no mixed state, so `design/system.md` derives `GroupCheckbox` from it --
+//! Bolt's 16 px `KEYCAP` box, its unchecked ring and its checked accent fill
+//! with the check glyph, plus a `--tint` wash, ring and dash for "some folders
+//! of this group are marked". The rows themselves use Bolt's `Checkbox`.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use bolt::controls::Checkbox;
+use bolt::primitives::{Chamfer, ChamferRing, Icon};
+use bolt::tokens::{ChamferCut, ChromeColors, Fields};
 use fileflux::core::classify::Reclaim;
 use fileflux::core::insights;
 use fileflux::core::places::format_bytes;
 use fileflux::core::usage::UsageTree;
 use gpui::{
-    Context, IntoElement, ParentElement, PathBuilder, Stateful, Styled, WeakEntity, div, point,
-    prelude::*, px,
+    App, Context, ParentElement, PathBuilder, Stateful, Styled, WeakEntity, div, point, prelude::*,
+    px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::scroll::ScrollableElement as _;
@@ -44,8 +46,6 @@ const SIZE_WIDTH: f32 = 116.0;
 const CELL_PADDING: f32 = 12.0;
 /// How many folders of a group are listed before the rest are counted.
 const GROUP_ROWS: usize = 3;
-/// The box of a checkbox, from Bolt's `Fields::CHECKBOX_SIZE`.
-const BOX: f32 = 16.0;
 
 /// One reclaimable folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,11 +226,7 @@ pub(crate) fn render(
             .iter()
             .filter(|folder| session.is_marked(&folder.path))
             .count();
-        let state = match marked {
-            0 => CheckState::Off,
-            n if n == group.folders.len() => CheckState::On,
-            _ => CheckState::Mixed,
-        };
+        let state = check_state(marked, group.folders.len());
         let weak_for_group = weak.clone();
         let paths: Vec<(PathBuf, u64)> = group
             .folders
@@ -254,7 +250,7 @@ pub(crate) fn render(
                         .flex_none()
                         .w(px(CHECK_WIDTH))
                         .pl(px(CELL_PADDING))
-                        .child(mark_box(state).on_click(move |_event, _window, cx| {
+                        .child(mark_box(state, cx).on_click(move |_event, _window, cx| {
                             let on = state != CheckState::On;
                             if let Err(error) = weak_for_group.update(cx, |this, cx| {
                                 for (path, bytes) in &paths {
@@ -462,64 +458,112 @@ enum CheckState {
     Mixed,
 }
 
-/// The group checkbox: Bolt's box, with the dash of the design's mixed state,
-/// which Bolt's `Checkbox` does not draw (see the module note).
-fn mark_box(state: CheckState) -> Stateful<gpui::Div> {
-    div()
-        .id("explorer-usage-group-box")
-        .flex_none()
-        .w(px(BOX))
-        .h(px(BOX))
-        .cursor_pointer()
-        .child(div().size_full().child(state_glyph(state)))
+/// The state a group's box shows: nothing marked, every folder marked, or the
+/// mixed state in between (which Bolt's `Checkbox` cannot draw).
+fn check_state(marked: usize, folders: usize) -> CheckState {
+    match marked {
+        0 => CheckState::Off,
+        marked if marked >= folders => CheckState::On,
+        _ => CheckState::Mixed,
+    }
 }
 
-fn state_glyph(state: CheckState) -> gpui::AnyElement {
-    gpui::canvas(
-        move |bounds, _window, _cx| bounds,
-        move |bounds, _state, window, cx| {
-            let colors = bolt::colors(cx);
-            let tint = bolt::tokens::ChromeColors::tint(cx.theme());
-            let on = state != CheckState::Off;
-            window.paint_quad(match on {
-                true => gpui::quad(
-                    bounds,
-                    gpui::Corners::default(),
-                    bolt::tokens::ChromeColors::tint(cx.theme()).opacity(0.12),
-                    gpui::Edges::all(px(1.0)),
-                    tint,
-                    gpui::BorderStyle::Solid,
-                ),
-                false => gpui::quad(
-                    bounds,
-                    gpui::Corners::default(),
-                    colors.background,
-                    gpui::Edges::all(px(1.0)),
-                    colors.line_2,
-                    gpui::BorderStyle::Solid,
-                ),
-            });
-            let _ = colors;
-            let mut builder = PathBuilder::stroke(px(1.5));
-            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            match state {
-                CheckState::Mixed => {
-                    builder.move_to(point(px(x + w * 0.25), px(y + h / 2.0)));
-                    builder.line_to(point(px(x + w * 0.75), px(y + h / 2.0)));
-                }
-                CheckState::On => {
-                    builder.move_to(point(px(x + w * 0.25), px(y + h * 0.55)));
-                    builder.line_to(point(px(x + w * 0.45), px(y + h * 0.75)));
-                    builder.line_to(point(px(x + w * 0.78), px(y + h * 0.3)));
-                }
-                CheckState::Off => return,
-            }
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, tint);
-            }
-        },
-    )
-    .size_full()
-    .into_any_element()
+/// The wash of the mixed state: the selection wash, as `GroupCheckbox` in
+/// `design/system.md` documents it.
+const MIXED_WASH: f32 = 0.12;
+
+/// The group checkbox: Bolt's keycap box with the mixed state Bolt's `Checkbox`
+/// does not draw (`design/system.md` > GroupCheckbox).
+///
+/// The box is `Checkbox`'s own geometry and colours: the 16 px `KEYCAP` cut, an
+/// inset 1.5 px `theme.input` ring when off, the `theme.primary` fill and the
+/// 12 px check glyph in `theme.primary_foreground` when on. Mixed -- some
+/// folders of the group marked -- adds the derived state: the tint wash, a 1 px
+/// tint ring and a 1.5 px tint dash.
+fn mark_box(state: CheckState, cx: &App) -> Stateful<gpui::Div> {
+    let on_accent = cx.theme().primary_foreground;
+    div()
+        .id("explorer-usage-group-box")
+        .relative()
+        .flex_none()
+        .size(Fields::CHECKBOX_SIZE)
+        .cursor_pointer()
+        .child(
+            gpui::canvas(
+                move |bounds, _window, _cx| bounds,
+                move |bounds, _state, window, cx| {
+                    let theme = cx.theme();
+                    let tint = ChromeColors::tint(theme);
+                    let (box_shape, fill) = match state {
+                        CheckState::Off => (
+                            Chamfer::new(ChamferCut::KEYCAP)
+                                .ring(ChamferRing::outline(theme.input)),
+                            gpui::transparent_black(),
+                        ),
+                        CheckState::Mixed => (
+                            Chamfer::new(ChamferCut::KEYCAP)
+                                .fill(tint.opacity(MIXED_WASH))
+                                .ring(ChamferRing {
+                                    color: tint,
+                                    thickness: px(1.0),
+                                    offset: px(-1.0),
+                                    focus_visible: false,
+                                }),
+                            tint.opacity(MIXED_WASH),
+                        ),
+                        CheckState::On => (
+                            Chamfer::new(ChamferCut::KEYCAP).fill(theme.primary),
+                            theme.primary,
+                        ),
+                    };
+                    box_shape.paint(bounds, fill, window);
+                    if state != CheckState::Mixed {
+                        return;
+                    }
+                    let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    let mut dash = PathBuilder::stroke(px(1.5));
+                    dash.move_to(point(px(x + w * 0.25), px(y + h / 2.0)));
+                    dash.line_to(point(px(x + w * 0.75), px(y + h / 2.0)));
+                    if let Ok(path) = dash.build() {
+                        window.paint_path(path, tint);
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .when(state == CheckState::On, |box_| {
+            box_.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(gpui_component::IconName::Check)
+                            .size(Fields::CHECK_MARK)
+                            .color(on_accent),
+                    ),
+            )
+        })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+mod tests {
+    use super::{CheckState, check_state};
+
+    #[test]
+    fn a_group_box_says_off_on_or_mixed() {
+        assert_eq!(check_state(0, 3), CheckState::Off);
+        assert_eq!(check_state(3, 3), CheckState::On);
+        assert_eq!(check_state(1, 3), CheckState::Mixed);
+        assert_eq!(check_state(2, 3), CheckState::Mixed);
+        // A group of one marked folder is checked, not mixed: the dash means
+        // "some of them", which one out of one is not.
+        assert_eq!(check_state(1, 1), CheckState::On);
+        // A stale count never reads as mixed either.
+        assert_eq!(check_state(4, 3), CheckState::On);
+    }
 }
