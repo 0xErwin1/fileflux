@@ -676,6 +676,18 @@ indent, never in a new style:
   `--line` rules. `GroupCheckbox`, the label 13/600 `--strong`, the folder count mono
   12 `--strong`, the safety note 12 `--muted`; the group's item count and its total
   size sit right in the `Items` and `Size on disk` columns, mono 12 `--strong`.
+- **Collapsing** — a group header is a disclosure: its first element is the **row chevron
+  of the Ranked list** (`Ranked list and Rings chart` above, `usage_view.rs:548-580`),
+  reused as is, not a new glyph: a 12 px chevron in a 14 px cell, `--muted`, pointing
+  down (`ChevronDown`) while the group is open and right (`ChevronRight`) while it is
+  collapsed, 8 px before the label and vertically centred on the header. Clicking the
+  chevron or the label toggles the group; the checkbox keeps marking the whole group and
+  does not toggle. A collapsed group is its header line alone, which keeps its checkbox
+  (and its mixed state), label, folder count, note, items and total: collapsing hides
+  rows, never numbers (`06-cleanup-tab.html` shows `Rust build output` collapsed). The
+  state is the session's: it survives the walk's updates and Analyze again of the same
+  root, and another root starts with every group open. Left/Right do not collapse: the
+  Cleanup list has no focused row to apply them to.
 - **Folder row** — the `--panel` surface of the island, a 1 px `--row-divider` beneath,
   and **indented one cell padding (12 px)** under its header: the `Checkbox` and the
   path start 12 px right of the header's box and label. Relative path mono 12
@@ -783,6 +795,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `chart-legend` | Ranked list and Rings chart (app pattern): legend |
 | `checkbox-off` | Checkbox (component): unchecked |
 | `checkbox-on` | Checkbox (component): checked |
+| `cleanup-chevron` | Cleanup table: group disclosure chevron (the Ranked list's row chevron) |
 | `cleanup-group` | Cleanup table: group row |
 | `cleanup-header` | Cleanup table: header row |
 | `cleanup-progress` | Cleanup table: progress line while measuring |

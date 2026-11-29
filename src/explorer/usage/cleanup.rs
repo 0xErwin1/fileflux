@@ -17,7 +17,7 @@
 //! with the check glyph, plus a `--tint` wash, ring and dash for "some folders
 //! of this group are marked". The rows themselves use Bolt's `Checkbox`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -53,6 +53,8 @@ const SIZE_WIDTH: f32 = 116.0;
 const CELL_PADDING: f32 = 12.0;
 /// How far a folder row sits right of its group header: one cell padding.
 const INDENT: f32 = CELL_PADDING;
+/// The chevron cell before a group's label: the Ranked list's `LEAD_WIDTH`.
+const CHEVRON_CELL: f32 = 14.0;
 
 /// One reclaimable folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +199,8 @@ pub(crate) enum Line {
     Group {
         group: usize,
         state: CheckState,
+        /// Its folders are not listed: the header is the whole group.
+        collapsed: bool,
     },
     Folder {
         group: usize,
@@ -205,8 +209,14 @@ pub(crate) enum Line {
     },
 }
 
-/// Every group's header followed by every one of its folders.
-pub(crate) fn lines(groups: &[CleanupGroupRow], is_marked: impl Fn(&Path) -> bool) -> Vec<Line> {
+/// Every group's header followed by every one of its folders, except the
+/// folders of the `collapsed` groups: those are their header alone (which still
+/// says how the group's folders are marked).
+pub(crate) fn lines(
+    groups: &[CleanupGroupRow],
+    collapsed: &BTreeSet<Reclaim>,
+    is_marked: impl Fn(&Path) -> bool,
+) -> Vec<Line> {
     let mut lines = Vec::with_capacity(groups.iter().map(|group| 1 + group.folders.len()).sum());
     for (group, row) in groups.iter().enumerate() {
         let checked: Vec<bool> = row
@@ -215,10 +225,15 @@ pub(crate) fn lines(groups: &[CleanupGroupRow], is_marked: impl Fn(&Path) -> boo
             .map(|folder| is_marked(&folder.path))
             .collect();
         let marked = checked.iter().filter(|checked| **checked).count();
+        let is_collapsed = collapsed.contains(&row.reclaim);
         lines.push(Line::Group {
             group,
             state: check_state(marked, row.folders.len()),
+            collapsed: is_collapsed,
         });
+        if is_collapsed {
+            continue;
+        }
         lines.extend(
             checked
                 .into_iter()
@@ -311,7 +326,9 @@ pub(crate) fn render(
         return table.children(progress_line(session, cx));
     }
     let groups = Arc::clone(&session.cleanup);
-    let lines = Arc::new(lines(&groups, |path| session.is_marked(path)));
+    let lines = Arc::new(lines(&groups, &session.cleanup_collapsed, |path| {
+        session.is_marked(path)
+    }));
     let root = session.analysis_root.clone();
     let weak = weak.clone();
     let _ = this;
@@ -323,9 +340,13 @@ pub(crate) fn render(
             range
                 .filter_map(|index| lines.get(index))
                 .filter_map(|line| match *line {
-                    Line::Group { group, state } => groups
+                    Line::Group {
+                        group,
+                        state,
+                        collapsed,
+                    } => groups
                         .get(group)
-                        .map(|row| group_line(group, row, state, walking, &weak, cx)),
+                        .map(|row| group_line(group, row, state, collapsed, walking, &weak, cx)),
                     Line::Folder {
                         group,
                         folder,
@@ -393,6 +414,7 @@ fn group_line(
     index: usize,
     group: &CleanupGroupRow,
     state: CheckState,
+    collapsed: bool,
     walking: bool,
     weak: &WeakEntity<Explorer>,
     cx: &mut App,
@@ -400,6 +422,8 @@ fn group_line(
     let colors = bolt::colors(cx);
     let mono = bolt::fonts::editor_family(cx);
     let weak_for_group = weak.clone();
+    let weak_for_toggle = weak.clone();
+    let reclaim = group.reclaim;
     let paths: Vec<(PathBuf, u64)> = group
         .folders
         .iter()
@@ -445,6 +469,9 @@ fn group_line(
         )
         .child(
             div()
+                .id(gpui::ElementId::Name(
+                    format!("explorer-usage-cleanup-toggle-{index}").into(),
+                ))
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -454,6 +481,34 @@ fn group_line(
                 .text_size(px(13.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.strong)
+                .cursor_pointer()
+                .on_click(move |_event, _window, cx| {
+                    if let Err(error) = weak_for_toggle.update(cx, |this, cx| {
+                        this.usage_toggle_cleanup_group(reclaim, cx);
+                    }) {
+                        log::debug!("the cleanup tab outlived its explorer: {error}");
+                    }
+                })
+                .child(
+                    // The Ranked list's row chevron: 12 px, `--muted`, in a
+                    // 14 px cell; down while open, right while collapsed.
+                    div()
+                        .flex_none()
+                        .self_center()
+                        .w(px(CHEVRON_CELL))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(crate::explorer::icon(if collapsed {
+                                gpui_kit_assets::IconName::ChevronRight
+                            } else {
+                                gpui_kit_assets::IconName::ChevronDown
+                            }))
+                            .size(px(12.0))
+                            .color(colors.muted),
+                        ),
+                )
                 .child(group.label)
                 .child(
                     div()

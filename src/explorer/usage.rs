@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fileflux::core::Location;
+use fileflux::core::classify::Reclaim;
 use fileflux::core::places::{gvfs_root_from_env, volume_usage};
 use fileflux::core::usage::{UsageEnd, UsageProgress, analyze};
 use fileflux::core::usage_chart::Move;
@@ -803,6 +804,15 @@ impl Explorer {
             return;
         };
         session.set_mark(path, bytes, on);
+        cx.notify();
+    }
+
+    /// Collapses the Cleanup group of `reclaim`, or opens it again.
+    pub(crate) fn usage_toggle_cleanup_group(&mut self, reclaim: Reclaim, cx: &mut Context<Self>) {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        session.toggle_cleanup_group(reclaim);
         cx.notify();
     }
 

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use fileflux::core::classify::Reclaim;
 use fileflux::core::places::format_bytes;
 use fileflux::core::treemap::{Rect, Size, TileId, View, WheelOutcome};
 use fileflux::core::usage::{Item, Partial, UsageTree};
@@ -135,6 +136,10 @@ pub(crate) struct UsageSession {
     pub(crate) findings: Vec<Found>,
     /// The cleanup finder's groups of the finished analysis.
     pub(crate) cleanup: Arc<Vec<CleanupGroupRow>>,
+    /// The Cleanup groups the user collapsed, by reason: a group is its header
+    /// line alone. Kept by kind, not by position, so the walk's streamed
+    /// updates (which reorder groups) and the finished list keep it.
+    pub(crate) cleanup_collapsed: BTreeSet<Reclaim>,
     /// The Cleanup list's scroll position.
     pub(crate) cleanup_scroll: UniformListScrollHandle,
     /// The review dialog is open.
@@ -189,13 +194,15 @@ pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
 impl UsageSession {
     /// A new walk of `root` that replaces `previous`. Marks belong to the
     /// folders, not to one measurement: a walk of the same root keeps them,
-    /// and [`Self::finish`] re-sizes them from the new tree.
+    /// and [`Self::finish`] re-sizes them from the new tree. The collapsed
+    /// Cleanup groups are kept the same way; another root opens every group.
     pub(crate) fn again(previous: Option<Self>, root: PathBuf) -> Self {
         let mut session = Self::walking(root);
         if let Some(previous) =
             previous.filter(|previous| previous.analysis_root == session.analysis_root)
         {
             session.marks = previous.marks;
+            session.cleanup_collapsed = previous.cleanup_collapsed;
         }
         session
     }
@@ -231,6 +238,7 @@ impl UsageSession {
             pan: None,
             findings: Vec::new(),
             cleanup: Arc::default(),
+            cleanup_collapsed: BTreeSet::new(),
             cleanup_scroll: UniformListScrollHandle::new(),
             review: false,
             free: VolumeFree::default(),
@@ -277,6 +285,14 @@ impl UsageSession {
 
     pub(crate) fn set_free_now(&mut self, free: Option<u64>) {
         self.free.now = free;
+    }
+
+    /// Collapses the Cleanup group of `reclaim`, or opens it when it is
+    /// collapsed.
+    pub(crate) fn toggle_cleanup_group(&mut self, reclaim: Reclaim) {
+        if !self.cleanup_collapsed.remove(&reclaim) {
+            self.cleanup_collapsed.insert(reclaim);
+        }
     }
 
     /// The streamed totals of the running walk.

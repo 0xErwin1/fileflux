@@ -5,6 +5,7 @@
 
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -960,7 +961,7 @@ fn every_folder_of_a_group_is_a_line_of_the_list() {
         .collect();
     let groups = cleanup::streamed_groups(&candidates);
     assert_eq!(groups.len(), 1);
-    let lines = cleanup::lines(&groups, |_| false);
+    let lines = cleanup::lines(&groups, &BTreeSet::new(), |_| false);
     assert_eq!(
         lines.len(),
         1 + 7,
@@ -999,7 +1000,7 @@ fn a_group_line_carries_the_state_of_its_marks() {
         .collect();
     let groups = cleanup::streamed_groups(&candidates);
     let marked = PathBuf::from("/data/c2/.cache");
-    let lines = cleanup::lines(&groups, |path| path == marked);
+    let lines = cleanup::lines(&groups, &BTreeSet::new(), |path| path == marked);
     let Some(cleanup::Line::Group { state, .. }) = lines.first() else {
         panic!("no header");
     };
@@ -1012,4 +1013,145 @@ fn a_group_line_carries_the_state_of_its_marks() {
         })
         .collect();
     assert_eq!(checked.iter().filter(|checked| **checked).count(), 1);
+}
+
+// --- collapsing the cleanup groups --------------------------------------------------
+
+/// Two groups: three `node_modules` and two caches.
+fn two_groups() -> Vec<cleanup::CleanupGroupRow> {
+    use fileflux::core::classify::Reclaim;
+    use fileflux::core::usage::StreamedCandidate;
+    let mut candidates: Vec<StreamedCandidate> = (0..3)
+        .map(|index| {
+            StreamedCandidate::new(
+                Reclaim::NodeModules,
+                PathBuf::from(format!("/data/p{index}/node_modules")),
+                1_000 - index,
+                3,
+                None,
+                &["package.json"],
+            )
+        })
+        .collect();
+    candidates.extend((0..2).map(|index| {
+        StreamedCandidate::new(
+            Reclaim::Cache,
+            PathBuf::from(format!("/data/c{index}/.cache")),
+            10 + index,
+            1,
+            None,
+            &[],
+        )
+    }));
+    cleanup::streamed_groups(&candidates)
+}
+
+#[test]
+fn a_collapsed_group_contributes_only_its_header_line() {
+    use fileflux::core::classify::Reclaim;
+    let groups = two_groups();
+    let collapsed = BTreeSet::from([Reclaim::NodeModules]);
+    let lines = cleanup::lines(&groups, &collapsed, |_| false);
+    // Header + header + two cache folders; the three node_modules are gone.
+    assert_eq!(lines.len(), 1 + 1 + 2, "{lines:?}");
+    assert!(matches!(
+        lines.first(),
+        Some(cleanup::Line::Group {
+            group: 0,
+            collapsed: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        lines.get(1),
+        Some(cleanup::Line::Group {
+            group: 1,
+            collapsed: false,
+            ..
+        })
+    ));
+    let folders_of_first = lines
+        .iter()
+        .filter(|line| matches!(line, cleanup::Line::Folder { group: 0, .. }))
+        .count();
+    assert_eq!(folders_of_first, 0);
+}
+
+#[test]
+fn a_collapsed_header_keeps_the_state_of_its_marks() {
+    use fileflux::core::classify::Reclaim;
+    let groups = two_groups();
+    let collapsed = BTreeSet::from([Reclaim::NodeModules]);
+    let marked = PathBuf::from("/data/p1/node_modules");
+    let lines = cleanup::lines(&groups, &collapsed, |path| path == marked);
+    assert!(matches!(
+        lines.first(),
+        Some(cleanup::Line::Group {
+            state: cleanup::CheckState::Mixed,
+            collapsed: true,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn toggling_a_group_collapses_it_and_toggling_again_opens_it() {
+    use fileflux::core::classify::Reclaim;
+    let mut session = UsageSession::walking(PathBuf::from("/data"));
+    assert!(
+        session.cleanup_collapsed.is_empty(),
+        "every group starts open"
+    );
+    session.toggle_cleanup_group(Reclaim::Cache);
+    assert!(session.cleanup_collapsed.contains(&Reclaim::Cache));
+    session.toggle_cleanup_group(Reclaim::Cache);
+    assert!(session.cleanup_collapsed.is_empty());
+}
+
+#[test]
+fn collapsed_groups_stay_collapsed_across_a_streamed_update_and_the_finish() -> io::Result<()> {
+    use fileflux::core::classify::Reclaim;
+    let scratch = Scratch::new("cleanup-collapsed-stream")?;
+    cleanup_fixture(scratch.path())?;
+    let (tree, full) = walked_with_stream(scratch.path())?;
+    let mut first = full.clone();
+    first.candidates = std::sync::Arc::new(full.candidates.iter().take(1).cloned().collect());
+    let mut session = UsageSession::walking(scratch.path().to_path_buf());
+    session.progress(first);
+    session.toggle_cleanup_group(Reclaim::CargoTarget);
+    session.progress(full);
+    assert!(session.cleanup_collapsed.contains(&Reclaim::CargoTarget));
+    session.finish(tree);
+    assert!(session.cleanup_collapsed.contains(&Reclaim::CargoTarget));
+    let lines = cleanup::lines(&session.cleanup, &session.cleanup_collapsed, |_| false);
+    let cargo = session
+        .cleanup
+        .iter()
+        .position(|group| group.reclaim == Reclaim::CargoTarget)
+        .ok_or_else(|| io::Error::other("no cargo group"))?;
+    assert!(
+        !lines
+            .iter()
+            .any(|line| matches!(line, cleanup::Line::Folder { group, .. } if *group == cargo))
+    );
+    Ok(())
+}
+
+#[test]
+fn analyze_again_keeps_the_collapsed_groups_of_the_same_root_only() -> io::Result<()> {
+    use fileflux::core::classify::Reclaim;
+    let scratch = Scratch::new("cleanup-collapsed-again")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = analysed(root, "/dev/sda1")?;
+    session.toggle_cleanup_group(Reclaim::NodeModules);
+    let again = UsageSession::again(Some(session), root.to_path_buf());
+    assert!(again.cleanup_collapsed.contains(&Reclaim::NodeModules));
+
+    let other = UsageSession::again(Some(again), root.join("b"));
+    assert!(
+        other.cleanup_collapsed.is_empty(),
+        "another root opens every group"
+    );
+    Ok(())
 }
