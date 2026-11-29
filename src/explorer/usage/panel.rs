@@ -296,7 +296,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                                 .flex_none()
                                 .w(px(SWATCH))
                                 .h(px(SWATCH))
-                                .bg(kind_fill(facts.kind, 0, cx)),
+                                .bg(kind_fill(facts.kind, 1, cx)),
                         )
                         .child(facts.kind.label()),
                 ),

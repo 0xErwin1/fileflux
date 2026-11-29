@@ -13,6 +13,10 @@ pub struct Options {
     /// The smallest readable tile: one narrower or shorter than this is not
     /// drawn on its own but merged into its folder's `Others`.
     pub min_tile: f32,
+    /// The least room a folder needs left for its children, after its own
+    /// name band, to be drawn open: it opens while the area for its children
+    /// is at least this wide and this tall, and is a leaf otherwise.
+    pub min_open: f32,
     /// Gap between the siblings inside a folder.
     pub padding: f32,
     /// Wider gap between the top-level tiles, so the first level of structure
@@ -22,9 +26,13 @@ pub struct Options {
     pub header: f32,
     /// Height of the slimmer band a deeper folder keeps.
     pub header_inner: f32,
-    /// The width below which a folder is drawn closed: its name would not fit
-    /// in its band.
+    /// The width below which a folder keeps no name band: it would not fit.
+    /// Such a folder still opens, children over its whole rectangle, when
+    /// that holds `min_open`.
     pub header_min_width: f32,
+    /// Round every tile's edges to whole pixels, so a separator one pixel
+    /// wide is exact and tiles never blur.
+    pub snap: bool,
 }
 
 impl Default for Options {
@@ -33,11 +41,13 @@ impl Default for Options {
             max_depth: 4,
             max_children: 96,
             min_tile: 5.0,
+            min_open: 15.0,
             padding: 1.0,
             padding_outer: 3.0,
             header: 20.0,
             header_inner: 15.0,
             header_min_width: 44.0,
+            snap: false,
         }
     }
 }
@@ -75,6 +85,10 @@ pub fn layout<T: Tree + ?Sized>(
 }
 
 /// Place the children of `parent` inside `area`, then their own children.
+///
+/// Returns whether any child got a tile of its own. A folder whose children
+/// all fold into `Others` has nothing to show that the folder's own tile does
+/// not, so the caller keeps it a leaf.
 fn place<T: Tree + ?Sized>(
     tree: &T,
     parent: TileId,
@@ -82,9 +96,9 @@ fn place<T: Tree + ?Sized>(
     depth: u32,
     options: &Options,
     out: &mut Vec<Tile>,
-) {
+) -> bool {
     if depth >= options.max_depth || area.w <= 0.0 || area.h <= 0.0 {
-        return;
+        return false;
     }
     let mut ranked: Vec<(TileId, u64)> = (0..tree.child_count(parent))
         .filter_map(|index| tree.child(parent, index))
@@ -94,8 +108,13 @@ fn place<T: Tree + ?Sized>(
         .filter(|(_, bytes)| *bytes > 0)
         .collect();
     if ranked.is_empty() {
-        return;
+        return false;
     }
+    // The bytes the folder holds that none of its children account for
+    // (entries the analysis does not list) are part of its `Others` too, so
+    // the parent stays honest about where its bytes are.
+    let listed: u64 = ranked.iter().map(|(_, bytes)| *bytes).sum();
+    let unlisted = tree.size(parent).saturating_sub(listed);
 
     // Biggest first, and among equals the one the tree lists first, so a
     // layout is reproducible. Only the children that get a tile need
@@ -104,13 +123,16 @@ fn place<T: Tree + ?Sized>(
     let by_size = |left: &(TileId, u64), right: &(TileId, u64)| {
         right.1.cmp(&left.1).then(left.0.cmp(&right.0))
     };
-    let mut others: Option<(usize, u64)> = None;
+    let mut others: Option<(usize, u64)> = (unlisted > 0).then_some((0, unlisted));
     let mut kept: Vec<(TileId, u64)>;
     if options.max_children < ranked.len() {
         ranked.select_nth_unstable_by(options.max_children, by_size);
         let (head, tail) = ranked.split_at(options.max_children);
-        let bytes = tail.iter().map(|(_, bytes)| *bytes).sum();
-        others = Some((tail.len(), bytes));
+        let bytes: u64 = tail.iter().map(|(_, bytes)| *bytes).sum();
+        others = Some(match others {
+            Some((count, rest)) => (count + tail.len(), rest + bytes),
+            None => (tail.len(), bytes),
+        });
         kept = head.to_vec();
         kept.sort_unstable_by(by_size);
     } else {
@@ -119,17 +141,15 @@ fn place<T: Tree + ?Sized>(
     }
 
     // A tile too small to read is merged into `Others` and the layout is
-    // redone, because the merged tile's own share changes the rest. The
-    // largest child never merges away: a folder that fits nothing but one
-    // sliver is better drawn as that sliver than as a meaningless `Others`.
-    // Each pass removes at least one child, so the loop is bounded.
+    // redone, because the merged tile's own share changes the rest. Each pass
+    // removes at least one child, so the loop is bounded.
     let padding = if depth == 0 {
         options.padding_outer
     } else {
         options.padding
     };
     let mut values = tile_values(&kept, others);
-    let mut rects = squarify(&values, area);
+    let mut rects = placed(&values, area, options);
     let mut passes = kept.len() + 1;
     while passes > 0 {
         passes -= 1;
@@ -139,8 +159,7 @@ fn place<T: Tree + ?Sized>(
             let rect = rects
                 .get(slot)
                 .map_or(Rect::EMPTY, |rect| rect.inset(padding));
-            let too_small = rect.w < options.min_tile || rect.h < options.min_tile;
-            if slot > 0 && too_small {
+            if too_small(rect, options) {
                 merged = (merged.0 + 1, merged.1 + bytes);
             } else {
                 survivors.push((*id, *bytes));
@@ -155,7 +174,10 @@ fn place<T: Tree + ?Sized>(
             None => merged,
         });
         values = tile_values(&kept, others);
-        rects = squarify(&values, area);
+        rects = placed(&values, area, options);
+    }
+    if kept.is_empty() {
+        return false;
     }
 
     for (slot, (id, _)) in kept.iter().enumerate() {
@@ -163,35 +185,31 @@ fn place<T: Tree + ?Sized>(
             break;
         };
         let rect = raw.inset(padding);
-        if slot > 0 && (rect.w < options.min_tile || rect.h < options.min_tile) {
-            continue;
-        }
         let folder = tree.is_folder(*id);
-        let open = folder && depth + 1 < options.max_depth;
-        let header = open.then(|| header_band(rect, options, depth)).flatten();
+        let at = out.len();
         out.push(Tile {
             id: Some(*id),
             rect,
             depth,
             kind: if folder { Kind::Folder } else { Kind::File },
-            header,
+            header: None,
         });
-        if let Some(header) = header {
-            place(
-                tree,
-                *id,
-                rect.with_top(header.bottom()),
-                depth + 1,
-                options,
-                out,
-            );
+        if !folder || depth + 1 >= options.max_depth {
+            continue;
+        }
+        let Some((header, inner)) = open_area(rect, options, depth) else {
+            continue;
+        };
+        if place(tree, *id, inner, depth + 1, options, out)
+            && let Some(tile) = out.get_mut(at)
+        {
+            tile.header = Some(header);
         }
     }
 
     let merged_tile = others.and_then(|(count, bytes)| {
         let rect = rects.get(kept.len())?.inset(padding);
-        let readable = rect.w >= options.min_tile && rect.h >= options.min_tile;
-        readable.then_some((count, bytes, rect))
+        (!too_small(rect, options)).then_some((count, bytes, rect))
     });
     if let Some((count, bytes, rect)) = merged_tile {
         out.push(Tile {
@@ -202,6 +220,33 @@ fn place<T: Tree + ?Sized>(
             header: None,
         });
     }
+    true
+}
+
+/// Whether a tile is too thin to be drawn on its own.
+fn too_small(rect: Rect, options: &Options) -> bool {
+    rect.w < options.min_tile || rect.h < options.min_tile
+}
+
+/// The rectangles of `values` in `area`, on whole pixels: each edge is
+/// rounded once, so two neighbours share the same edge and a separator of one
+/// pixel is exact at any size.
+fn placed(values: &[f64], area: Rect, options: &Options) -> Vec<Rect> {
+    let rects = squarify(values, area);
+    if !options.snap {
+        return rects;
+    }
+    rects.into_iter().map(snapped).collect()
+}
+
+/// `rect` with every edge rounded to a whole pixel.
+fn snapped(rect: Rect) -> Rect {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return rect;
+    }
+    let x = rect.x.round();
+    let y = rect.y.round();
+    Rect::new(x, y, rect.right().round() - x, rect.bottom().round() - y)
 }
 
 /// The values to squarify at one level: the kept children, then their merged
@@ -214,24 +259,38 @@ fn tile_values(kept: &[(TileId, u64)], others: Option<(usize, u64)>) -> Vec<f64>
     values
 }
 
-/// The band a folder keeps for its own name, or `None` when the tile has no
-/// room for one and must stay closed.
-///
-/// A closed folder draws no children: its name over its own children would be
-/// worse than one level less of detail, and zooming in gives it the room back.
-fn header_band(rect: Rect, options: &Options, depth: u32) -> Option<Rect> {
-    if rect.w < options.header_min_width {
-        return None;
-    }
-    let height = if depth == 0 {
+/// The height of the name band a folder keeps at `depth`: the top level's, or
+/// the slimmer one under it.
+fn band_height(options: &Options, depth: u32) -> f32 {
+    if depth == 0 {
         options.header
     } else {
         options.header_inner
-    };
-    if rect.h - height < options.min_tile * 3.0 {
-        return None;
     }
-    Some(Rect::new(rect.x, rect.y, rect.w, height))
+}
+
+/// Whether a tile of `rect` at `depth` has room for its name band, with the
+/// least room for a child under it.
+#[must_use]
+pub fn band_fits(rect: Rect, options: &Options, depth: u32) -> bool {
+    let height = band_height(options, depth);
+    height > 0.0 && rect.w >= options.header_min_width && rect.h - height >= options.min_open
+}
+
+/// How a folder of `rect` opens: its name band (empty when it keeps none) and
+/// the area left for its children, or `None` when that area is below
+/// [`Options::min_open`] and the folder stays a leaf.
+///
+/// A folder with no room for a band opens over its whole rectangle: zooming
+/// in gives the name its room later, and a tile of its own colour is better
+/// than an empty one.
+fn open_area(rect: Rect, options: &Options, depth: u32) -> Option<(Rect, Rect)> {
+    if band_fits(rect, options, depth) {
+        let header = Rect::new(rect.x, rect.y, rect.w, band_height(options, depth));
+        return Some((header, rect.with_top(header.bottom())));
+    }
+    (rect.w >= options.min_open && rect.h >= options.min_open)
+        .then(|| (Rect::new(rect.x, rect.y, rect.w, 0.0), rect))
 }
 
 /// Split `area` into one rectangle per value, proportional to it.
@@ -374,7 +433,7 @@ pub fn hit(tiles: &[Tile], x: f32, y: f32) -> Option<&Tile> {
 #[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::core::treemap::fixtures::{Fixture, Spec, dir, file, tree};
+    use crate::core::treemap::fixtures::{Fixture, Spec, dir, file, holding, tree};
 
     fn area() -> Rect {
         Rect::new(0.0, 0.0, 800.0, 600.0)
@@ -691,8 +750,10 @@ mod tests {
         assert!((header.y - folder.rect.y).abs() < f32::EPSILON);
         assert!((header.h - Options::default().header).abs() < f32::EPSILON);
         assert!(tiles.iter().any(|tile| tile.depth == 1), "and it is open");
+        assert!(band_fits(folder.rect, &Options::default(), 0));
 
-        // Too narrow for the name: the folder stays closed.
+        // Too narrow for the name: no band, but the folder still opens over
+        // its whole rectangle, because the children have room.
         let narrow = Options {
             header_min_width: 700.0,
             ..Options::default()
@@ -702,12 +763,18 @@ mod tests {
             .iter()
             .find(|tile| tile.kind == Kind::Folder)
             .expect("a top-level folder");
-        assert_eq!(folder.header, None);
-        assert!(tiles.iter().all(|tile| tile.depth == 0), "and closed");
+        assert_eq!(
+            folder.header.map(|header| header.h),
+            Some(0.0),
+            "open, with an empty band"
+        );
+        assert_eq!(folder.body(), folder.rect, "the children get all of it");
+        assert!(!band_fits(folder.rect, &narrow, 0));
+        assert!(tiles.iter().any(|tile| tile.depth == 1));
 
-        // No room left under the band: closed too.
+        // No room left for a child under the band or anywhere: a leaf.
         let short = Options {
-            min_tile: 300.0,
+            min_open: 5_000.0,
             ..Options::default()
         };
         let (_, tiles) = laid_out(&spec, &short);
@@ -727,6 +794,184 @@ mod tests {
             tiles
                 .iter()
                 .all(|tile| tile.depth == 0 && tile.header.is_none())
+        );
+    }
+
+    /// The options of the drawn treemap: whole pixels, no gaps, a band only at
+    /// the top level, tiles down to 3 px and folders open down to 6 x 6.
+    fn drawn() -> Options {
+        Options {
+            max_depth: 32,
+            max_children: 96,
+            min_tile: 3.0,
+            min_open: 6.0,
+            padding: 0.0,
+            padding_outer: 0.0,
+            header: 22.0,
+            header_inner: 0.0,
+            header_min_width: 44.0,
+            snap: true,
+        }
+    }
+
+    #[test]
+    fn snapped_tiles_sit_on_whole_pixels_and_share_their_edges() {
+        let spec = dir(&[
+            dir(&[file(333), file(211), dir(&[file(97), file(53), file(41)])]),
+            file(277),
+            file(119),
+            dir(&[file(61), file(59)]),
+        ]);
+        let (_, tiles) = laid_out(&spec, &drawn());
+        assert!(tiles.len() > 8, "the fixture draws a few levels");
+        for tile in &tiles {
+            for edge in [tile.rect.x, tile.rect.y, tile.rect.w, tile.rect.h] {
+                assert!(
+                    (edge - edge.round()).abs() < f32::EPSILON,
+                    "{:?} is not on whole pixels",
+                    tile.rect
+                );
+            }
+        }
+        // The top level tiles the area with no gap and no overlap.
+        let top: f32 = tiles
+            .iter()
+            .filter(|tile| tile.depth == 0)
+            .map(|tile| tile.rect.area())
+            .sum();
+        assert!(
+            (top - area().area()).abs() < 1.0,
+            "the top level covers {top} of {}",
+            area().area()
+        );
+    }
+
+    #[test]
+    fn a_child_thinner_than_the_minimum_folds_into_others() {
+        // Four hundred small files beside two big ones come out about 7 x 8 px
+        // each: below a minimum of 10 px, so all of them fold into one tile.
+        let mut children = vec![file(100_000), file(60_000)];
+        children.extend((0..400).map(|_| file(20)));
+        let options = Options {
+            min_tile: 10.0,
+            max_children: 1_000,
+            ..drawn()
+        };
+        let (_, tiles) = laid_out(&Spec::Dir(children), &options);
+        let ids: Vec<TileId> = tiles.iter().filter_map(|tile| tile.id).collect();
+        assert_eq!(ids, vec![0, 1], "only the two big files keep a tile");
+        let others = tiles
+            .iter()
+            .find(|tile| matches!(tile.kind, Kind::Others { .. }))
+            .expect("the small files are merged");
+        assert_eq!(
+            others.kind,
+            Kind::Others {
+                count: 400,
+                bytes: 8_000
+            }
+        );
+        assert!(
+            tiles
+                .iter()
+                .all(|tile| tile.rect.w >= 10.0 && tile.rect.h >= 10.0),
+            "no tile is thinner than the minimum"
+        );
+        // With the design's 3 px the same files keep their own tiles.
+        let mut children = vec![file(100_000), file(60_000)];
+        children.extend((0..400).map(|_| file(20)));
+        let design = Options {
+            max_children: 1_000,
+            ..drawn()
+        };
+        let (_, tiles) = laid_out(&Spec::Dir(children), &design);
+        assert!(tiles.iter().filter(|tile| tile.id.is_some()).count() > 300);
+    }
+
+    #[test]
+    fn a_folder_lists_at_most_96_children_and_the_tail_is_others() {
+        let spec = Spec::Dir((0..300).map(|index| file(3_000 - index)).collect());
+        let (_, tiles) = laid_out(&spec, &drawn());
+        let named = tiles.iter().filter(|tile| tile.id.is_some()).count();
+        assert!(named <= 96, "{named} children are listed");
+        let others = tiles
+            .iter()
+            .find(|tile| matches!(tile.kind, Kind::Others { .. }))
+            .expect("the tail is merged");
+        match others.kind {
+            Kind::Others { count, .. } => assert!(count >= 300 - 96),
+            _ => panic!("not others"),
+        }
+    }
+
+    #[test]
+    fn the_bytes_a_folder_does_not_list_are_others() {
+        // The folder holds 500 bytes no child accounts for.
+        let spec = dir(&[holding(500, &[file(300), file(200)]), file(1_000)]);
+        let (_, tiles) = laid_out(&spec, &drawn());
+        let folder = tiles
+            .iter()
+            .find(|tile| tile.kind == Kind::Folder)
+            .expect("the folder");
+        assert!(folder.header.is_some(), "it opens");
+        let others = tiles
+            .iter()
+            .find(|tile| tile.depth == 1 && matches!(tile.kind, Kind::Others { .. }))
+            .expect("the unlisted bytes are its Others");
+        assert_eq!(
+            others.kind,
+            Kind::Others {
+                count: 0,
+                bytes: 500
+            }
+        );
+        assert!(contains(folder.body(), others.rect));
+    }
+
+    #[test]
+    fn a_folder_that_fits_nothing_but_others_stays_a_leaf() {
+        // Three thousand one-byte files in a tile of about 14 000 px2: each
+        // is a sliver, so everything would fold into one Others tile.
+        let crowd = Spec::Dir((0..3_000).map(|_| file(1)).collect());
+        let spec = dir(&[crowd, file(100_000)]);
+        let (_, tiles) = laid_out(&spec, &drawn());
+        let folder = tiles
+            .iter()
+            .find(|tile| tile.kind == Kind::Folder)
+            .expect("the crowded folder keeps its own tile");
+        assert_eq!(folder.header, None, "no children: a leaf");
+        assert!(
+            tiles.iter().all(|tile| tile.depth == 0),
+            "and no Others tile stands in for it"
+        );
+    }
+
+    #[test]
+    fn a_folder_opens_only_while_its_area_holds_six_by_six() {
+        // One nested folder per level, each of the same single child: the
+        // area it leaves for the next level is the folder's rect itself (no
+        // band at depth 1), so it opens until the area is below 6 x 6.
+        let mut spec = file(1_000);
+        for _ in 0..4 {
+            spec = dir(&[spec, file(1)]);
+        }
+        let options = Options {
+            header: 0.0,
+            ..drawn()
+        };
+        let (fixture, root) = tree(&spec);
+        let big = layout(&fixture, root, Rect::new(0.0, 0.0, 40.0, 40.0), &options);
+        let open = big.iter().filter(|tile| tile.header.is_some()).count();
+        assert!(open >= 1, "a 40 px folder opens");
+        let tiny = layout(&fixture, root, Rect::new(0.0, 0.0, 5.0, 5.0), &options);
+        assert!(
+            tiny.iter().all(|tile| tile.header.is_none()),
+            "nothing opens in 5 x 5"
+        );
+        let exact = layout(&fixture, root, Rect::new(0.0, 0.0, 6.0, 6.0), &options);
+        assert!(
+            exact.iter().any(|tile| tile.header.is_some()),
+            "6 x 6 is the least that opens"
         );
     }
 

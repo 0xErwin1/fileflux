@@ -25,6 +25,7 @@ pub(crate) mod review;
 pub(crate) mod rings;
 pub(crate) mod session;
 pub(crate) mod treemap;
+pub(crate) mod treemap_paint;
 pub(crate) mod treemap_view;
 
 pub(crate) use list::*;
@@ -573,44 +574,109 @@ impl Explorer {
         rebuilt
     }
 
-    /// One wheel notch over the map: zoom toward the pointer, enter the folder
-    /// that already fills it, or go up a level.
-    pub(crate) fn usage_map_wheel(
+    /// A wheel or trackpad scroll over the map: pan the zoomed map by the
+    /// delta, as a map moves. At the fit scale there is nothing to pan.
+    pub(crate) fn usage_map_scroll(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        let Some(size) = self.usage().map(UsageSession::map_size) else {
+            return;
+        };
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        if session.treemap_scroll(dx, dy, size) {
+            cx.notify();
+        }
+    }
+
+    /// A pinch over the map (the window's coordinates): zoom toward the
+    /// pinch by the gesture's own delta. Entering a folder or going up is one
+    /// step per gesture, so a long pinch does not run through levels.
+    pub(crate) fn usage_map_pinch(
+        &mut self,
+        bounds: gpui::Bounds<Pixels>,
+        event: &gpui::PinchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.tab_mut().usage.as_mut() else {
+            return;
+        };
+        if matches!(
+            event.phase,
+            gpui::TouchPhase::Started | gpui::TouchPhase::Ended
+        ) {
+            session.pinch_changed_level = false;
+        }
+        let level = !session.pinch_changed_level;
+        // A zoom delta of 0.1 is 10 % more: in notches of `ZOOM_STEP`.
+        let steps =
+            (1.0 + event.delta).max(f32::EPSILON).ln() / fileflux::core::treemap::ZOOM_STEP.ln();
+        if self.usage_map_zoom_by(bounds, event.position, steps, level, window, cx)
+            && let Some(session) = self.tab_mut().usage.as_mut()
+        {
+            session.pinch_changed_level = true;
+        }
+    }
+
+    /// Ctrl+wheel over the map: zoom toward the pointer, enter the folder that
+    /// already fills it, or go up a level.
+    pub(crate) fn usage_map_zoom(
+        &mut self,
+        bounds: gpui::Bounds<Pixels>,
+        position: Point<Pixels>,
+        steps: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.usage_map_zoom_by(bounds, position, steps, true, window, cx);
+    }
+
+    /// Zooms by `delta` notches; `true` when that changed the level (entered a
+    /// folder or went up) and not only the magnification. With `level` false
+    /// the magnification still changes but the level never does.
+    fn usage_map_zoom_by(
         &mut self,
         bounds: gpui::Bounds<Pixels>,
         position: Point<Pixels>,
         delta: f32,
+        level: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(size) = self.usage().map(UsageSession::map_size) else {
-            return;
+            return false;
         };
         let pointer = (
             f32::from(position.x - bounds.origin.x),
             f32::from(position.y - bounds.origin.y),
         );
         let Some(session) = self.tab_mut().usage.as_mut() else {
-            return;
+            return false;
         };
         match session.treemap_wheel(pointer, delta, size) {
-            WheelAction::Redraw => cx.notify(),
+            WheelAction::Redraw => {
+                cx.notify();
+                false
+            }
+            WheelAction::Enter { .. } | WheelAction::Ascend if !level => false,
             WheelAction::Enter { path, from } => {
                 self.usage_drill(path, window, cx);
                 if let Some(session) = self.tab_mut().usage.as_mut() {
                     session.enter_animation(from, size);
                 }
                 self.usage_animate(cx);
+                true
             }
             WheelAction::Ascend => {
                 let Some(child) = self.usage().map(|session| session.shown.clone()) else {
-                    return;
+                    return false;
                 };
                 self.navigate(Transition::Up, window, cx);
                 if let Some(session) = self.tab_mut().usage.as_mut() {
                     session.ascend_animation(&child, size);
                 }
                 self.usage_animate(cx);
+                true
             }
         }
     }

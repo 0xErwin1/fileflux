@@ -9,11 +9,16 @@
 //! [`fileflux::core::treemap::View`] are applied when painting, so they never
 //! invalidate the cache.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
+use fileflux::core::classify;
 use fileflux::core::treemap::{self, Options, Rect, Size, Tile, TileId, Tree, View, layout};
 use fileflux::core::usage::{NodeId, Partial, PartialRow, UsageTiles, UsageTree};
+
+use super::treemap_paint::{Group, Mosaic, TileText};
 
 /// Which page of the disk usage view is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,10 +120,37 @@ pub(crate) struct PartialStamp {
 #[derive(Debug)]
 pub(crate) struct PartialMap {
     pub(crate) stamp: PartialStamp,
-    /// The rows the tiles stand for, largest first: tile id `n + 1` is
-    /// `rows[n]`.
+    pub(crate) mosaic: Rc<Mosaic>,
+    #[cfg(test)]
+    text: Rc<PartialText>,
+}
+
+/// The rows a partial map stands for, largest first: tile id `n + 1` is
+/// `rows[n]`.
+#[derive(Debug)]
+struct PartialText {
     rows: Vec<PartialRow>,
-    pub(crate) tiles: Vec<Tile>,
+}
+
+impl PartialText {
+    fn row(&self, id: TileId) -> Option<&PartialRow> {
+        usize::try_from(id)
+            .ok()?
+            .checked_sub(1)
+            .and_then(|index| self.rows.get(index))
+    }
+}
+
+impl TileText for PartialText {
+    fn name(&self, id: TileId) -> String {
+        self.row(id)
+            .map(|row| row.name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    fn bytes(&self, id: TileId) -> u64 {
+        self.row(id).map_or(0, |row| row.bytes)
+    }
 }
 
 impl PartialMap {
@@ -132,23 +164,45 @@ impl PartialMap {
             area,
             &options(),
         );
+        let text = Rc::new(PartialText { rows });
+        let group_of = |id: TileId| {
+            text.row(id).map_or(Group::None, |row| {
+                Group::of(if row.is_folder {
+                    classify::kind_of_folder_name(&row.name).unwrap_or_default()
+                } else {
+                    classify::kind_of_file_name(&row.name)
+                })
+            })
+        };
+        // Nothing below a row is known yet, so nothing of it is reclaimable.
+        let mosaic = Mosaic::new(
+            tiles,
+            options(),
+            Rc::clone(&text) as Rc<dyn TileText>,
+            group_of,
+            |_| false,
+        );
         Self {
             stamp: PartialStamp {
                 shown: shown.to_path_buf(),
                 size,
             },
-            rows,
-            tiles,
+            mosaic: Rc::new(mosaic),
+            #[cfg(test)]
+            text,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tiles(&self) -> &[Tile] {
+        self.mosaic.tiles()
     }
 
     /// The row the tile's id names, when it names a row and not the folded
     /// tail.
+    #[cfg(test)]
     pub(crate) fn row(&self, id: TileId) -> Option<&PartialRow> {
-        usize::try_from(id)
-            .ok()?
-            .checked_sub(1)
-            .and_then(|index| self.rows.get(index))
+        self.text.row(id)
     }
 }
 
@@ -214,28 +268,42 @@ pub(crate) struct Stamp {
 #[derive(Debug)]
 pub(crate) struct TreemapCache {
     pub(crate) stamp: Stamp,
-    pub(crate) graph: UsageTiles,
-    pub(crate) tiles: Vec<Tile>,
+    pub(crate) graph: Rc<UsageTiles>,
+    pub(crate) mosaic: Rc<Mosaic>,
+    /// The position of each node's tile in the layout.
+    index: HashMap<TileId, usize>,
 }
 
-/// The drawn limits, from the artboard: a 22 px name band for the top level, a
-/// 16 px label row deeper, at most 96 children per folder and no tile thinner
-/// than a few pixels.
-///
-/// The padding is the space a tile leaves around itself, and the map paints a
-/// 3 px background gutter inside it (see `treemap_view`). Five pixels per side
-/// leave the documented gutter visible between two siblings and around every
-/// tile without the parent's hairline peeking between them.
+/// The names and sizes of a graph's nodes, for the labels.
+struct GraphText(Rc<UsageTiles>);
+
+impl TileText for GraphText {
+    fn name(&self, id: TileId) -> String {
+        self.0.name(id)
+    }
+
+    fn bytes(&self, id: TileId) -> u64 {
+        self.0.size(id)
+    }
+}
+
+/// The drawn limits of the design (`design/system.md`, Treemap): tiles on
+/// whole pixels with no gap between them, a 22 px band (2 px strip and 20 px
+/// name) on the top level only, no tile thinner than 3 px, at most 96 children
+/// per folder, and a folder open for as long as the area left for its
+/// children holds 6 x 6 px, down to a depth no real tree reaches.
 pub(crate) fn options() -> Options {
     Options {
-        max_depth: 4,
+        max_depth: 32,
         max_children: 96,
-        min_tile: 6.0,
-        padding: 5.0,
-        padding_outer: 5.0,
+        min_tile: 3.0,
+        min_open: 6.0,
+        padding: 0.0,
+        padding_outer: 0.0,
         header: 22.0,
-        header_inner: 16.0,
+        header_inner: 0.0,
         header_min_width: 44.0,
+        snap: true,
     }
 }
 
@@ -243,9 +311,21 @@ impl TreemapCache {
     /// Lays `shown` of `tree` out in `size`.
     pub(crate) fn new(tree: &Arc<UsageTree>, shown: &Path, folder: NodeId, size: Size) -> Self {
         let options = options();
-        let graph = UsageTiles::new(Arc::clone(tree), folder);
+        let graph = Rc::new(UsageTiles::new(Arc::clone(tree), folder));
         let area = Rect::new(0.0, 0.0, size.w, size.h);
         let tiles = graph.layout(area, &options);
+        let index = tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(at, tile)| tile.id.map(|id| (id, at)))
+            .collect();
+        let mosaic = Mosaic::new(
+            tiles,
+            options.clone(),
+            Rc::new(GraphText(Rc::clone(&graph))),
+            |id| Group::of(graph.kind(id)),
+            |id| graph.reclaim(id).is_some(),
+        );
         Self {
             stamp: Stamp {
                 shown: shown.to_path_buf(),
@@ -253,22 +333,26 @@ impl TreemapCache {
                 options,
             },
             graph,
-            tiles,
+            mosaic: Rc::new(mosaic),
+            index,
         }
+    }
+
+    /// The laid out tiles, parents before their children.
+    pub(crate) fn tiles(&self) -> &[Tile] {
+        self.mosaic.tiles()
     }
 
     /// The tile under `pointer` (map pixels), the deepest one wins.
     pub(crate) fn at(&self, view: &View, pointer: (f32, f32)) -> Option<TileId> {
         let (x, y) = view.unproject(pointer);
-        treemap::hit(&self.tiles, x, y).and_then(|tile| tile.id)
+        treemap::hit(self.tiles(), x, y).and_then(|tile| tile.id)
     }
 
     /// The layout rectangle of a tile, in base pixels.
     pub(crate) fn rect_of(&self, id: TileId) -> Option<Rect> {
-        self.tiles
-            .iter()
-            .find(|tile| tile.id == Some(id))
-            .map(|tile| tile.rect)
+        let at = *self.index.get(&id)?;
+        self.tiles().get(at).map(|tile| tile.rect)
     }
 
     /// Where a tile is on screen, through `view`.
@@ -276,12 +360,20 @@ impl TreemapCache {
         self.rect_of(id).map(|rect| view.project(rect))
     }
 
-    /// The tile standing for `path` wherever it is drawn, when it is.
+    /// The tile standing for `path` wherever it is drawn, when it is: the
+    /// path is followed down from the folder drawn, one name per level, so
+    /// the cost is the depth and not the number of tiles.
     pub(crate) fn tile_for(&self, path: &Path) -> Option<TileId> {
-        self.tiles
-            .iter()
-            .filter_map(|tile| tile.id)
-            .find(|id| self.graph.path_of(*id) == path)
+        let below = path.strip_prefix(&self.stamp.shown).ok()?;
+        let mut at = self.graph.root();
+        for part in below.components() {
+            let name = part.as_os_str().to_string_lossy();
+            let count = self.graph.child_count(at);
+            at = (0..count)
+                .filter_map(|index| self.graph.child(at, index))
+                .find(|child| self.graph.name(*child) == name)?;
+        }
+        self.index.contains_key(&at).then_some(at)
     }
 
     /// The tile standing for `path` among the drawn folder's own children.
@@ -297,19 +389,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_drawn_limits_are_the_artboards() {
+    fn the_drawn_limits_are_the_designs() {
         let options = options();
-        // `design/refined-usage/05`: a 22 px name band at the top level, a
-        // 16 px label row deeper, at most 96 children per folder.
+        // `design/system.md`, Treemap: a 22 px top-level band and none deeper,
+        // 96 children per folder, tiles down to 3 px, folders open down to
+        // 6 x 6, no gap between tiles, whole pixels.
         assert!((options.header - 22.0).abs() < f32::EPSILON);
-        assert!((options.header_inner - 16.0).abs() < f32::EPSILON);
+        assert!(options.header_inner.abs() < f32::EPSILON);
         assert_eq!(options.max_children, 96);
+        assert!((options.min_tile - 3.0).abs() < f32::EPSILON);
+        assert!((options.min_open - 6.0).abs() < f32::EPSILON);
         assert_eq!(options.header_min_width, 44.0);
-        // Every tile paints a 3 px background gutter outward from its own
-        // rectangle, so the padding has to leave room for it on both sides of
-        // two siblings: any less and the gutters would cover the parent's
-        // hairline and the mosaic would read as one surface.
-        assert!(options.padding > 3.0, "the gutter would swallow the border");
-        assert!(options.padding_outer > 3.0, "the map's edge needs it too");
+        assert!(options.padding.abs() < f32::EPSILON);
+        assert!(options.padding_outer.abs() < f32::EPSILON);
+        assert!(options.snap, "separators are exact only on whole pixels");
+        assert!(options.max_depth >= 16, "depth is bounded by the area");
     }
 }

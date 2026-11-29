@@ -166,7 +166,7 @@ fn the_treemap_layout_is_reused_until_the_folder_or_the_map_changes() -> io::Res
     let tiles = session
         .treemap_layout(size)
         .ok_or_else(|| io::Error::other("no layout"))?
-        .tiles
+        .tiles()
         .len();
     assert!(tiles > 1, "the fixture draws a few tiles");
     assert_eq!(session.layouts(), 1);
@@ -195,7 +195,7 @@ fn one_wheel_notch_zooms_toward_the_pointer_then_enters_the_folder() -> io::Resu
         .ok_or_else(|| io::Error::other("no layout"))?;
     // The middle of the biggest tile, which is the folder `a`.
     let biggest = cache
-        .tiles
+        .tiles()
         .iter()
         .find(|tile| tile.kind == fileflux::core::treemap::Kind::Folder)
         .map(|tile| tile.rect)
@@ -238,6 +238,102 @@ fn one_wheel_notch_zooms_toward_the_pointer_then_enters_the_folder() -> io::Resu
 }
 
 #[test]
+fn scrolling_pans_a_zoomed_map_and_does_nothing_at_the_fit_scale() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-scroll")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.treemap_layout(size);
+
+    // At the fit scale the whole map is in view: nothing to pan.
+    assert_eq!(session.view, TreemapView::IDENTITY);
+    assert!(!session.treemap_scroll(80.0, -60.0, size));
+    assert_eq!(session.view, TreemapView::IDENTITY);
+
+    // Zoomed 2x about the middle, a scroll moves the view by the delta over
+    // the scale, vertically and horizontally, and stops at the layout's edge.
+    session.view = TreemapView::IDENTITY.at_scale((400.0, 300.0), 2.0);
+    let start = session.view;
+    assert!((start.origin_x - 200.0).abs() < 1e-3);
+    assert!(session.treemap_scroll(-40.0, 0.0, size), "sideways");
+    assert!((session.view.origin_x - 220.0).abs() < 1e-3);
+    assert!((session.view.origin_y - start.origin_y).abs() < 1e-3);
+    assert!(session.treemap_scroll(0.0, -60.0, size), "down the map");
+    assert!((session.view.origin_y - (start.origin_y + 30.0)).abs() < 1e-3);
+    assert!((session.view.scale - 2.0).abs() < f32::EPSILON);
+
+    for _ in 0..20 {
+        session.treemap_scroll(-500.0, -500.0, size);
+    }
+    assert!((session.view.origin_x - 400.0).abs() < 1e-3, "right edge");
+    assert!((session.view.origin_y - 300.0).abs() < 1e-3, "bottom edge");
+    assert!(
+        !session.treemap_scroll(-500.0, -500.0, size),
+        "already at the edge: no redraw"
+    );
+
+    // The hover follows what is under the pointer once the map moved: find a
+    // pointer over one tile before a scroll to the far corner and another after.
+    let start = TreemapView::IDENTITY.at_scale((0.0, 0.0), 2.0);
+    let end = start.panned_by(-1_000.0, -1_000.0, size);
+    let pointer = {
+        let cache = session
+            .treemap
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no layout"))?;
+        (0..8)
+            .flat_map(|x| (0..6).map(move |y| (50.0 + x as f32 * 100.0, 40.0 + y as f32 * 90.0)))
+            .find(|at| {
+                let first = cache.at(&start, *at);
+                first.is_some() && first != cache.at(&end, *at)
+            })
+            .ok_or_else(|| io::Error::other("no pointer changes tile"))?
+    };
+    session.view = start;
+    session.hover_map(Some(pointer), size);
+    let before = session.hover_tile.map(|hover| hover.tile);
+    assert!(before.is_some(), "a tile is under the pointer");
+    session.treemap_scroll(-1_000.0, -1_000.0, size);
+    let after = session.hover_tile.map(|hover| hover.tile);
+    let under = {
+        let view = session.view;
+        let cache = session
+            .treemap
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no layout"))?;
+        cache.at(&view, pointer)
+    };
+    assert_ne!(before, under, "the scroll moved another tile under it");
+    assert_eq!(after, under, "the hover is what is under the pointer now");
+    Ok(())
+}
+
+#[test]
+fn a_selection_finds_its_tile_by_walking_down_its_path() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-tile-for")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = ready(root)?;
+    session.treemap_layout(map_size());
+    let cache = session
+        .treemap
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no layout"))?;
+    let a = root.join("a");
+    let id = cache
+        .tile_for(&a)
+        .ok_or_else(|| io::Error::other("no tile for a"))?;
+    assert_eq!(cache.graph.path_of(id), a);
+    assert!(cache.rect_of(id).is_some());
+    // The folder being drawn is no tile, and neither is a path outside it.
+    assert_eq!(cache.tile_for(root), None);
+    assert_eq!(cache.tile_for(&root.join("nope")), None);
+    assert_eq!(cache.tile_for(Path::new("/elsewhere")), None);
+    Ok(())
+}
+
+#[test]
 fn the_map_selects_the_tile_under_the_pointer_and_steps_with_the_arrows() -> io::Result<()> {
     let scratch = Scratch::new("treemap-select")?;
     let root = scratch.path();
@@ -249,7 +345,7 @@ fn the_map_selects_the_tile_under_the_pointer_and_steps_with_the_arrows() -> io:
             .treemap_layout(size)
             .ok_or_else(|| io::Error::other("no layout"))?;
         cache
-            .tiles
+            .tiles()
             .iter()
             .filter_map(|tile| {
                 let id = tile.id?;
@@ -394,13 +490,13 @@ fn streamed() -> fileflux::core::usage::Partial {
 fn the_map_draws_the_children_measured_so_far_one_level_deep() {
     let mut session = UsageSession::walking(PathBuf::from("/data"));
     let size = map_size();
-    let before = session.partial_layout(size).map(|map| map.tiles.len());
+    let before = session.partial_layout(size).map(|map| map.tiles().len());
     assert_eq!(before, Some(0), "nothing measured yet, nothing to draw");
 
     session.progress(streamed());
     let map = session.partial_layout(size).expect("the walk's map");
     let drawn: Vec<(&str, u64)> = map
-        .tiles
+        .tiles()
         .iter()
         .filter_map(|tile| {
             let id = tile.id?;
@@ -412,9 +508,9 @@ fn the_map_draws_the_children_measured_so_far_one_level_deep() {
 
     // One level: the walk has finished no folder, so nothing below a row is
     // drawn and no tile claims a child.
-    assert!(map.tiles.iter().all(|tile| tile.depth == 0));
-    assert_eq!(map.tiles.len(), drawn.len(), "no tile without a row");
-    for tile in &map.tiles {
+    assert!(map.tiles().iter().all(|tile| tile.depth == 0));
+    assert_eq!(map.tiles().len(), drawn.len(), "no tile without a row");
+    for tile in map.tiles() {
         assert!(
             tile.rect.x >= -0.01
                 && tile.rect.y >= -0.01
@@ -433,7 +529,7 @@ fn the_walk_relays_the_map_when_the_rows_grow_and_reuses_it_otherwise() {
     session.progress(streamed());
     let first = session
         .partial_layout(size)
-        .and_then(|map| map.tiles.first().copied())
+        .and_then(|map| map.tiles().first().copied())
         .expect("a tile");
     let layouts = session.layouts();
     session.partial_layout(size);
@@ -454,7 +550,7 @@ fn the_walk_relays_the_map_when_the_rows_grow_and_reuses_it_otherwise() {
     session.progress(grown);
     let bigger = session
         .partial_layout(size)
-        .and_then(|map| map.tiles.first().copied())
+        .and_then(|map| map.tiles().first().copied())
         .expect("a tile");
     assert_eq!(session.layouts(), layouts + 1, "new numbers, new layout");
     assert!(bigger.rect.w > first.rect.w, "the grown row grew");
@@ -514,7 +610,7 @@ fn a_tick_lays_the_walk_map_out_for_the_size_the_map_measured() {
     // or the map stays empty for the whole walk.
     assert_eq!(session.layouts(), 1, "the tick laid the map out");
     assert_eq!(
-        session.partial_map.as_ref().map(|map| map.tiles.len()),
+        session.partial_map.as_ref().map(|map| map.tiles().len()),
         Some(2),
         "the rows counted so far are on the map"
     );

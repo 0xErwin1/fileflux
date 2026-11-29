@@ -94,6 +94,22 @@ impl View {
         }
     }
 
+    /// The view after the content moved by `(dx, dy)` screen pixels, as a
+    /// drag or a scroll moves it: a positive `dx` brings what was to the left
+    /// into view. Clamped to the layout, so at the fit scale, where nothing
+    /// is out of view, it never moves.
+    #[must_use]
+    pub fn panned_by(&self, dx: f32, dy: f32, viewport: Size) -> Self {
+        let scale = self.bounded_scale();
+        let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+        Self {
+            scale,
+            origin_x: self.origin_x - finite(dx) / scale,
+            origin_y: self.origin_y - finite(dy) / scale,
+        }
+        .clamped(viewport)
+    }
+
     /// Keep the viewport inside the layout: no empty margins, ever.
     ///
     /// The layout is exactly as large as the viewport at scale `1`, so the
@@ -156,17 +172,37 @@ pub fn wheel(
     delta: f32,
     viewport: Size,
 ) -> WheelOutcome {
-    if delta == 0.0 {
+    let steps = if delta == 0.0 || delta.is_nan() {
+        0.0
+    } else {
+        delta.signum()
+    };
+    zoom(view, tiles, pointer, steps, viewport)
+}
+
+/// Decide what zooming by `steps` notches does: [`wheel`] for a fraction of a
+/// notch, which is what a pinch or a trackpad's smooth scroll delivers. A
+/// positive `steps` zooms in, a negative one out, and the rules at the two
+/// ends are the wheel's.
+pub fn zoom(
+    view: &View,
+    tiles: &[Tile],
+    pointer: (f32, f32),
+    steps: f32,
+    viewport: Size,
+) -> WheelOutcome {
+    if steps == 0.0 || !steps.is_finite() {
         return WheelOutcome::Zoom(view.clamped(viewport));
     }
+    let factor = ZOOM_STEP.powf(steps.abs());
     let scale = view.bounded_scale();
 
     // At the bottom of the zoom, zooming out goes up a level.
-    if delta < 0.0 {
+    if steps < 0.0 {
         if scale <= View::MIN_SCALE + f32::EPSILON {
             return WheelOutcome::Ascend;
         }
-        let zoomed = view.at_scale(pointer, scale * ZOOM_STEP.recip());
+        let zoomed = view.at_scale(pointer, scale * factor.recip());
         return WheelOutcome::Zoom(zoomed.clamped(viewport));
     }
 
@@ -190,7 +226,7 @@ pub fn wheel(
     {
         return WheelOutcome::Enter(id);
     }
-    let zoomed = view.at_scale(pointer, (scale * ZOOM_STEP).clamp(View::MIN_SCALE, ceiling));
+    let zoomed = view.at_scale(pointer, (scale * factor).clamp(View::MIN_SCALE, ceiling));
     WheelOutcome::Zoom(zoomed.clamped(viewport))
 }
 
@@ -356,6 +392,85 @@ mod tests {
         }
         .clamped(viewport());
         assert_eq!((identity.origin_x, identity.origin_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn scrolling_pans_the_zoomed_view_by_the_delta_and_clamps_it() {
+        let zoomed = View {
+            scale: 2.0,
+            origin_x: 100.0,
+            origin_y: 80.0,
+        };
+        // Content moves 40 px right and 20 px down on screen: the view moves
+        // 20 and 10 base pixels toward the origin.
+        let moved = zoomed.panned_by(40.0, 20.0, viewport());
+        assert_eq!(moved.scale, 2.0);
+        assert!((moved.origin_x - 80.0).abs() < 1e-3);
+        assert!((moved.origin_y - 70.0).abs() < 1e-3);
+        // The other way.
+        let back = moved.panned_by(-40.0, -20.0, viewport());
+        assert!((back.origin_x - 100.0).abs() < 1e-3);
+        assert!((back.origin_y - 80.0).abs() < 1e-3);
+
+        // Never past the layout: no empty margin at either end.
+        let start = zoomed.panned_by(100_000.0, 100_000.0, viewport());
+        assert_eq!((start.origin_x, start.origin_y), (0.0, 0.0));
+        let end = zoomed.panned_by(-100_000.0, -100_000.0, viewport());
+        assert!((end.origin_x - 400.0).abs() < 1e-3);
+        assert!((end.origin_y - 300.0).abs() < 1e-3);
+
+        // A horizontal scroll leaves the vertical position alone, and the
+        // other way round.
+        let sideways = zoomed.panned_by(-30.0, 0.0, viewport());
+        assert!((sideways.origin_x - 115.0).abs() < 1e-3);
+        assert_eq!(sideways.origin_y, zoomed.origin_y);
+        let down = zoomed.panned_by(0.0, -30.0, viewport());
+        assert_eq!(down.origin_x, zoomed.origin_x);
+        assert!((down.origin_y - 95.0).abs() < 1e-3);
+
+        // Not a number: no move.
+        let nan = zoomed.panned_by(f32::NAN, f32::INFINITY, viewport());
+        assert_eq!((nan.origin_x, nan.origin_y), (100.0, 80.0));
+    }
+
+    #[test]
+    fn at_the_fit_scale_there_is_nothing_to_scroll() {
+        let still = View::IDENTITY.panned_by(120.0, -80.0, viewport());
+        assert_eq!(still, View::IDENTITY);
+    }
+
+    #[test]
+    fn a_fraction_of_a_notch_zooms_a_fraction_toward_the_pointer() {
+        // No folder under the pointer: the magnification is not capped by one.
+        let tiles: Vec<Tile> = Vec::new();
+        let pointer = (300.0, 200.0);
+        let WheelOutcome::Zoom(half) = zoom(&View::IDENTITY, &tiles, pointer, 0.5, viewport())
+        else {
+            panic!("half a notch zooms");
+        };
+        let WheelOutcome::Zoom(whole) = zoom(&View::IDENTITY, &tiles, pointer, 1.0, viewport())
+        else {
+            panic!("a notch zooms");
+        };
+        assert!((half.scale - ZOOM_STEP.sqrt()).abs() < 1e-3);
+        assert!((whole.scale - ZOOM_STEP).abs() < 1e-3);
+        // A notch through `zoom` is a notch through `wheel`.
+        assert_eq!(
+            WheelOutcome::Zoom(whole),
+            wheel(&View::IDENTITY, &tiles, pointer, 1.0, viewport())
+        );
+        // The point under the pointer stays under it.
+        let (x, y) = half.unproject(pointer);
+        assert!((x - pointer.0).abs() < 1e-3 && (y - pointer.1).abs() < 1e-3);
+        // Zooming out by a fraction at the floor still asks to go up.
+        assert_eq!(
+            zoom(&View::IDENTITY, &tiles, pointer, -0.25, viewport()),
+            WheelOutcome::Ascend
+        );
+        assert_eq!(
+            zoom(&View::IDENTITY, &tiles, pointer, f32::NAN, viewport()),
+            WheelOutcome::Zoom(View::IDENTITY)
+        );
     }
 
     #[test]

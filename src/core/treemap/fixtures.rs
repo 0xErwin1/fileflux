@@ -31,12 +31,16 @@ impl Fixture {
     fn build(&mut self, spec: &Spec) -> TileId {
         match spec {
             Spec::File(bytes) => self.push(*bytes, false, Vec::new()),
-            Spec::Dir(children) => {
-                let ids: Vec<TileId> = children.iter().map(|child| self.build(child)).collect();
-                let bytes = ids.iter().map(|id| self.size_of(*id)).sum();
-                self.push(bytes, true, ids)
-            }
+            Spec::Dir(children) => self.build_dir(0, children),
+            Spec::Holding(unlisted, children) => self.build_dir(*unlisted, children),
         }
+    }
+
+    /// A folder that holds `unlisted` bytes beside what its children account for.
+    fn build_dir(&mut self, unlisted: u64, children: &[Spec]) -> TileId {
+        let ids: Vec<TileId> = children.iter().map(|child| self.build(child)).collect();
+        let bytes: u64 = ids.iter().map(|id| self.size_of(*id)).sum();
+        self.push(bytes + unlisted, true, ids)
     }
 
     pub(crate) fn size_of(&self, id: TileId) -> u64 {
@@ -71,10 +75,16 @@ impl Tree for Fixture {
 pub(crate) enum Spec {
     File(u64),
     Dir(Vec<Spec>),
+    /// A folder with bytes no child accounts for.
+    Holding(u64, Vec<Spec>),
 }
 
 pub(crate) fn file(bytes: u64) -> Spec {
     Spec::File(bytes)
+}
+
+pub(crate) fn holding(unlisted: u64, children: &[Spec]) -> Spec {
+    Spec::Holding(unlisted, children.to_vec())
 }
 
 pub(crate) fn dir(children: &[Spec]) -> Spec {

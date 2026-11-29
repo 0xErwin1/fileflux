@@ -20,6 +20,13 @@
   --selected-row:rgba(157,177,255,.07); --selected-item:rgba(157,177,255,.12);
   --overlay:rgba(5,5,7,.62); --on-accent:#fff;
   --ui:Archivo,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --kind-info-1:#27344C; --kind-info-2:#304363; --kind-info-3:#3B5580;
+  --kind-warning-1:#493A1D; --kind-warning-2:#614C21; --kind-warning-3:#7E6126;
+  --kind-success-1:#2A4135; --kind-success-2:#345643; --kind-success-3:#416F54;
+  --kind-muted-1:#2E2C32; --kind-muted-2:#3B3840; --kind-muted-3:#4A474F;
+  --kind-danger-1:#492525; --kind-danger-2:#612E2C; --kind-danger-3:#7E3936;
+  --kind-none-1:#211E25; --kind-none-2:#242129; --kind-none-3:#27242C;
+  --hatch:repeating-linear-gradient(45deg,rgba(247,244,247,.10) 0 1px,transparent 1px 7px);
 }
 *{box-sizing:border-box}
 html,body{margin:0}
@@ -201,14 +208,18 @@ kbd{font:400 10.5px/14px var(--mono);color:var(--muted);border:1px solid var(--l
 
 /* patterns */
 .pattern{display:grid;gap:10px}
-.tblock{background:var(--panel);border:1px solid var(--line);
-  clip-path:polygon(6px 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%,0 6px)}
-.tband{height:22px;display:flex;align-items:center;gap:6px;padding:0 8px;
-  font:600 13px/18px var(--ui);color:var(--strong);background:var(--panel);
-  border-bottom:1px solid var(--line)}
-.tband .k{width:8px;height:8px;flex:0 0 auto}
-.tband .size{margin-left:auto;font:400 12px var(--mono)}
-.tbody{height:52px;position:relative;background:var(--panel)}
+/* treemap specimen: flat quads, 1 px background separators, no frames (see system.md > Treemap) */
+.tmap{position:relative;flex:1;height:236px;background:var(--background);overflow:hidden}
+.tmap .q{position:absolute}
+.tmap .strip{height:2px}
+.tmap .band{height:20px;display:flex;align-items:center;gap:8px;padding:0 6px;white-space:nowrap;
+  font:600 13px/18px var(--ui);color:var(--strong)}
+.tmap .band .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tmap .band .sz{flex:0 0 auto;font:400 12px/16px var(--mono);color:var(--muted)}
+.tmap .lb{height:14px;white-space:nowrap;font:500 12px/14px var(--ui);color:var(--strong);pointer-events:none}
+.tmap .lb em{font:400 11px/14px var(--mono);font-style:normal;color:var(--foreground);margin-left:8px}
+.tmap .wash{background:var(--selected-item)}
+.tmap .edge{box-shadow:inset 0 0 0 2px var(--tint)}
 .hatch{background-image:repeating-linear-gradient(45deg,rgba(247,244,247,.10) 0 1px,transparent 1px 7px)}
 .facts{display:grid;gap:8px;font:400 12px/16px var(--ui);width:300px}
 .facts div{display:flex;gap:16px}
@@ -598,21 +609,29 @@ ol.rules li{padding-left:2px}
   </table>
 </div>
 
-<h3>Treemap and findings panel <code>src/explorer/usage/treemap_view.rs:42-575</code>, <code>panel.rs:190-520</code></h3>
+<h3>Treemap and findings panel <code>src/explorer/usage/treemap_paint.rs</code>, <code>treemap_view.rs</code>, <code>panel.rs:190-520</code></h3>
 <div class="stage desk" style="padding:14px;align-items:stretch;gap:0" data-component="treemap">
-  <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--background);padding:0">
-    <div class="tblock" style="grid-row:span 2;box-shadow:0 0 0 3px var(--background)" data-component="treemap-tile">
-      <div class="tband"><i class="k" style="background:#27344C" data-component="kind-swatch"></i>work<span class="size">76.6 MB</span></div>
-      <div class="tbody hatch" data-component="treemap-tile-hatch"></div>
-    </div>
-    <div class="tblock" style="box-shadow:0 0 0 3px var(--background)" data-component="treemap-tile">
-      <div class="tband"><i class="k" style="background:#2A4135" data-component="kind-swatch"></i>Pictures<span class="size">60 MB</span></div>
-      <div class="tbody"></div>
-    </div>
-    <div class="tblock" style="box-shadow:0 0 0 3px var(--background)" data-component="treemap-tile">
-      <div class="tband"><i class="k" style="background:#493A1D" data-component="kind-swatch"></i>.cache<span class="size">55 MB</span></div>
-      <div class="tbody hatch"></div>
-    </div>
+  <div class="tmap" data-component="treemap-column">
+    <!-- top level: 2 px strip + 20 px band, children below; every tile is 1 px short so --background shows between -->
+    <i class="q strip" style="left:0;top:0;width:330px;background:var(--info)" data-component="treemap-tile-strip"></i>
+    <div class="q band" style="left:0;top:2px;width:330px;background:var(--kind-info-1)" data-component="treemap-tile-band"><span class="nm">work</span><span class="sz">76.6 MB</span></div>
+    <i class="q" style="left:0;top:22px;width:199px;height:119px;background:var(--kind-info-2)" data-component="treemap-tile"></i>
+    <i class="q" style="left:200px;top:22px;width:129px;height:59px;background:var(--kind-info-3)" data-component="treemap-tile"></i>
+    <i class="q" style="left:200px;top:82px;width:129px;height:59px;background:var(--kind-warning-3)" data-component="treemap-tile"></i>
+    <i class="q" style="left:0;top:142px;width:329px;height:93px;background:var(--kind-info-2)" data-component="treemap-tile"></i>
+    <i class="q" style="left:200px;top:82px;width:129px;height:59px;background-image:var(--hatch)" data-component="treemap-tile-hatch"></i>
+    <i class="q wash" style="left:200px;top:22px;width:129px;height:59px" data-component="treemap-selection-wash"></i>
+    <i class="q edge" style="left:200px;top:22px;width:129px;height:59px" data-component="treemap-selection-edge"></i>
+    <div class="q lb" style="left:5px;top:25px" data-component="treemap-label">atlas<em>40.1 MB</em></div>
+    <div class="q lb" style="left:5px;top:39px" data-component="treemap-label">src<em>21 MB</em></div>
+    <div class="q lb" style="left:205px;top:25px" data-component="treemap-label">docs<em>9 MB</em></div>
+    <div class="q lb" style="left:205px;top:85px" data-component="treemap-label">.cache</div>
+    <!-- a second top-level tile: a strip in its kind and the band -->
+    <i class="q strip" style="left:331px;top:0;width:239px;background:var(--success)"></i>
+    <div class="q band" style="left:331px;top:2px;width:239px;background:var(--kind-success-1)"><span class="nm">Pictures</span><span class="sz">60 MB</span></div>
+    <i class="q" style="left:331px;top:22px;width:239px;height:100px;background:var(--kind-success-2)" data-component="treemap-tile"></i>
+    <i class="q" style="left:331px;top:123px;width:239px;height:112px;background:var(--kind-none-2)" data-component="treemap-tile-others"></i>
+    <div class="q lb" style="left:336px;top:126px">Others<em>4.2 MB</em></div>
   </div>
   <div style="width:320px;padding:14px;border-left:1px solid var(--line);display:grid;gap:14px;align-content:start">
     <div class="panel-label" data-component="panel-section-label">Selection</div>
@@ -639,7 +658,7 @@ ol.rules li{padding-left:2px}
     <button class="btn primary" style="width:100%" data-component="button-primary">Review&hellip;</button>
   </div>
 </div>
-<p class="spec">Treemap tiles are panel surfaces with a 1 px line, cut 6 / 4, an 8 px kind swatch in the header row and a 3 px background gutter. Findings panel 320 px, 14 padding; the meter is 3 px.</p>
+<p class="spec">Treemap tiles are flat quads of their kind&rsquo;s fill (step 1, 2, 3 by depth), told apart by 1 px of <code>--background</code>; only the top level has a 2 px kind strip and a 20 px name band, deeper tiles carry a chained label where it fits, the neutral Others tile has no ring, the reclaimable hatch is one path over the fill, and the selection is a tint wash plus a 2 px tint edge. Findings panel 320 px, 14 padding; the meter is Bolt&rsquo;s 4 px <code>Progress</code>.</p>
 
 <h3>Cleanup table <code>src/explorer/usage/cleanup.rs:180-514</code></h3>
 <div class="stage col" style="padding:0" data-component="cleanup-table">

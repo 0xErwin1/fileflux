@@ -102,7 +102,7 @@ literal inline.
 | `--tint-14` | `rgba(157,177,255,.14)` | `--tint` at 14 %: selected secondary/ghost button fill, the highlighted menu row (`crates/bolt/src/composites/menu_popup.rs`) |
 | `--info-14` | `rgba(110,168,255,.14)` | `--info` at 14 %: the selected permission option (`src/explorer/permissions.rs:717-870`) |
 | `--progress-track` | `rgba(157,177,255,.25)` | `--tint` at 25 %: the `Progress` track, `Feedback::PROGRESS_TRACK_ALPHA` (`crates/bolt/src/tokens.rs:930`) |
-| `--hatch-line` | `rgba(247,244,247,.10)` | `--strong` at 10 %: the reclaimable hatch stroke (`src/explorer/usage/treemap_view.rs:79, 512-576`) |
+| `--hatch-line` | `rgba(247,244,247,.10)` | `--strong` at 10 %: the reclaimable hatch stroke (`src/explorer/usage/treemap_paint.rs`, `HATCH_ALPHA`, `hatch_stripes`) |
 
 Rings ladder: `src/core/usage_chart.rs:334-420` — hue `0.600 + 0.015 × ladder`,
 saturation `.78`, lightness `.66 − .07 × branch step − .05 × (ring − 1)`, clamped
@@ -118,7 +118,7 @@ slice from the same formula.
 
 Kind fill ladder: a tile of the Treemap pattern is filled with its kind's semantic
 colour mixed over `--panel` at 24 / 34 / 46 % — step 1, 2, 3 by depth, lighter as the
-tile goes deeper (`src/explorer/usage/treemap_view.rs`). `--kind-none` mixes `--line-2`
+tile goes deeper (`src/explorer/usage/treemap_paint.rs`, `LADDER`). `--kind-none` mixes `--line-2`
 over `--raised` at the same shares instead and carries no hue; it also fills Others.
 Every step is the rounded 8-bit result of the formula; `design/refined-usage/05` and
 `07` read these rows, and the legend and the Selection block's 8 px swatch use step 2.
@@ -379,7 +379,7 @@ document island, then the 38 px status bar at the bottom of the same column
 The app has **one** section label. 11 px / 400 in the interface face, sentence case, no
 tracking, `--muted`. It is **not** Bolt's `Text::Label` (Archivo Expanded 800, 11 px,
 uppercase, 0.14em tracking): the app's only uppercase label is the treemap column's own
-header name (10.5 / 800, `src/explorer/usage/treemap_view.rs:413-419`), which is a column
+header name (10.5 / 800, `src/explorer/usage/treemap_view.rs`, `header`), which is a column
 header documented in the Treemap pattern, not a section label. The sidebar sets the
 section label 24 px above and 8 px below its list, 16 px inside the island
 (`sidebar.rs:146-157`); the findings panel draws the same label for `Selection`,
@@ -492,7 +492,7 @@ o'clock and run clockwise; the selected slice is 15 % lighter. List: 40 px heade
 6 px `--line` bar with a `--info` fill, numbers mono 12 right-aligned, selected row
 `--selected-row` + 2 px bar, 14 px chevron and 14 px folder glyph, folder name 13 px.
 
-### Treemap — derived, `src/explorer/usage/treemap_view.rs`, `treemap.rs`
+### Treemap — derived, `src/explorer/usage/treemap_paint.rs`, `treemap_view.rs`, `treemap.rs`
 
 Bolt has no treemap, and a treemap is not a stack of panels: on a real home (880 GB,
 13 M items) a frame, a band and a gutter at every level ate the space, leaves turned into
@@ -523,8 +523,8 @@ disktree's map but built from this file's tokens only.
   `--danger`; `--line-2` for no kind and Others) and, under it, a **20 px name band**:
   the name left (13 / 600 `--strong`, ellipsis) and the size right (mono 12 `--muted`,
   dropped under 110 px). The band exists only when the tile is at least 44 px wide and
-  tall enough for it plus one 3 px child (`treemap.rs` header rule); children are laid
-  out below its 22 px. No deeper level has a strip or a band.
+  tall enough for it plus the 6 px a folder needs to open (`Options::min_open`,
+  `band_fits` in `src/core/treemap/layout.rs`); children are laid out below its 22 px. No deeper level has a strip or a band.
 - **Deeper levels: chained labels.** A deeper tile is labelled at its top-left, 5 px in
   and 3 px down: the name (Archivo 12 / 500 `--strong`) and the size (mono 11
   `--foreground`, 8 px after the name), on one 14 px line. A tile's biggest child sits
@@ -552,6 +552,16 @@ disktree's map but built from this file's tokens only.
   plus a 2 px `--tint` inset edge over the tile's rect; the keyboard cursor a 1.5 px
   `--tint` ring just inside it; hover a `--hover` wash over the deepest tile under the
   pointer. Three different visuals; none of them is a fill colour of a kind.
+- **Navigation.** The map is moved like a map, not a page. **Scroll** (a wheel or a
+  trackpad) pans a zoomed map vertically and horizontally, and **Shift + wheel** pans
+  it sideways; **Ctrl + wheel** and the **pinch** zoom toward the pointer, with the
+  same rules as before — magnify until the folder under the pointer fills the map,
+  the next step enters it, and zooming out at the fit scale goes up one level
+  (animated; a pinch takes one level per gesture). A **drag** pans too. At the fit
+  scale the whole map is in view, so scroll has nothing to pan and does nothing; it
+  never leaves a margin past the map's edge. Nothing in the pattern is drawn for
+  this: no scrollbar, no hint text, no extra control, because the legend and the
+  header already say what is on screen.
 - **Home-sized sample.** `design/refined-usage/05-treemap-panel.html` lays out a tree
   modelled on a developer home, 880 GB and several thousand folders over 6 levels
   (`dev` with Rust projects and their `target`s, `.local/share` with containers,

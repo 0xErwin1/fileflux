@@ -126,6 +126,9 @@ pub(crate) struct UsageSession {
     pub(crate) hover_tile: Option<TreemapHover>,
     /// The one region change being animated.
     pub(crate) anim: Option<Animation>,
+    /// The pinch in progress already entered a folder or went up a level: it
+    /// zooms within the new level and does not run through more of them.
+    pub(crate) pinch_changed_level: bool,
     /// The map drag in progress: the view and the pointer it started from.
     pub(crate) pan: Option<(View, (f32, f32))>,
     /// The "Worth a look" findings of the finished analysis.
@@ -204,6 +207,7 @@ impl UsageSession {
             view: View::IDENTITY,
             map_size: None,
             hover_tile: None,
+            pinch_changed_level: false,
             anim: None,
             pan: None,
             findings: Vec::new(),
@@ -873,9 +877,9 @@ impl UsageSession {
         self.layouts
     }
 
-    /// One wheel notch over the map, in map pixels: magnify toward the
-    /// pointer, enter the folder that already fills the map, or go up at the
-    /// bottom of the zoom.
+    /// Zooming over the map by `delta` notches (a fraction of one for a pinch),
+    /// in map pixels: magnify toward the pointer, enter the folder that already
+    /// fills the map, or go up at the bottom of the zoom.
     pub(crate) fn treemap_wheel(
         &mut self,
         pointer: (f32, f32),
@@ -891,7 +895,7 @@ impl UsageSession {
             let Some(cache) = self.treemap_layout(size) else {
                 return WheelAction::Redraw;
             };
-            match fileflux::core::treemap::wheel(&view, &cache.tiles, pointer, delta, size) {
+            match fileflux::core::treemap::zoom(&view, cache.tiles(), pointer, delta, size) {
                 WheelOutcome::Zoom(view) => zoom = Some(view),
                 WheelOutcome::Enter(id) => {
                     let path = cache.graph.path_of(id);
@@ -910,9 +914,33 @@ impl UsageSession {
         if let Some(view) = zoom {
             self.view = view;
             self.anim = None;
+            self.rehover(size);
             return WheelAction::Redraw;
         }
         enter.unwrap_or(WheelAction::Redraw)
+    }
+
+    /// Scrolls the zoomed map by `(dx, dy)` screen pixels, as a trackpad or a
+    /// wheel moves a map: the content follows the delta. `true` when the view
+    /// moved; at the fit scale there is nothing out of view, so it never does.
+    pub(crate) fn treemap_scroll(&mut self, dx: f32, dy: f32, size: Size) -> bool {
+        let moved = self.view.panned_by(dx, dy, size);
+        if moved == self.view {
+            return false;
+        }
+        self.view = moved;
+        self.anim = None;
+        self.rehover(size);
+        true
+    }
+
+    /// Points the hover at what is now under the pointer after the view moved
+    /// beneath it, so the wash and the tooltip never describe the tile that
+    /// was there a scroll ago.
+    fn rehover(&mut self, size: Size) {
+        if let Some(hover) = self.hover_tile {
+            self.hover_map(Some(hover.at), size);
+        }
     }
 
     /// Points the map at `pointer`: the hovered tile, `true` when it changed.
