@@ -64,6 +64,34 @@ fn a_mark_survives_an_analysis_and_the_new_one_re_sizes_it() -> io::Result<()> {
 }
 
 #[test]
+fn analyze_again_stays_on_the_same_tab_and_chart() -> io::Result<()> {
+    let scratch = Scratch::new("again-page")?;
+    let root = scratch.path();
+    sample(root)?;
+    let mut session = analysed(root, "/dev/sda1")?;
+    session.page = TabPage::Cleanup;
+    session.chart = ChartKind::Rings;
+
+    let again = UsageSession::again(Some(session), root.to_path_buf());
+    assert_eq!(
+        again.page,
+        TabPage::Cleanup,
+        "Analyze again keeps the Cleanup tab"
+    );
+    assert_eq!(again.chart, ChartKind::Rings);
+
+    let mut session = analysed(root, "/dev/sda1")?;
+    session.page = TabPage::Cleanup;
+    let other = UsageSession::again(Some(session), root.join("b"));
+    assert_eq!(
+        other.page,
+        TabPage::default(),
+        "another folder starts on Usage"
+    );
+    Ok(())
+}
+
+#[test]
 fn analyze_again_keeps_the_marks_of_the_same_root() -> io::Result<()> {
     let scratch = Scratch::new("marks-again")?;
     let root = scratch.path();

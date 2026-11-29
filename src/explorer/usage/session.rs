@@ -194,6 +194,7 @@ pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
 impl UsageSession {
     /// A new walk of `root` that replaces `previous`. Marks belong to the
     /// folders, not to one measurement: a walk of the same root keeps them,
+    /// the collapsed groups, the tab and the chart,
     /// and [`Self::finish`] re-sizes them from the new tree. The collapsed
     /// Cleanup groups are kept the same way; another root opens every group.
     pub(crate) fn again(previous: Option<Self>, root: PathBuf) -> Self {
@@ -203,6 +204,9 @@ impl UsageSession {
         {
             session.marks = previous.marks;
             session.cleanup_collapsed = previous.cleanup_collapsed;
+            // Analyze again stays where the user was: the same tab and chart.
+            session.page = previous.page;
+            session.chart = previous.chart;
         }
         session
     }

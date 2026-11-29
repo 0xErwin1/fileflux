@@ -297,9 +297,11 @@ fn status(
     };
     let review = (session.page == TabPage::Cleanup).then(|| {
         let enabled = session.review_ready();
+        // The same filled control as the findings panel's Review…: the
+        // view's one primary action (design/system.md rule 4).
         let mut button = Button::new("explorer-usage-cleanup-review", "Review\u{2026}")
             .inline()
-            .secondary();
+            .primary();
         button = if enabled {
             button.on_click(cx.listener(|this, _event, _window, cx| {
                 this.usage_open_review(cx);

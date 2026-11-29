@@ -715,7 +715,9 @@ changes while measuring:
   the same count the treemap and the status line say (`session.rs`
   `children_measured`);
 - the footer's line says `reclaimable so far in N folders` and ends with the
-  `N of N children measured` count, like the Usage tab's; `Review…` is disabled
+  `N of N children measured` count, like the Usage tab's; `Review…` is the same filled
+  `button-primary` as the findings panel's (rule 4: the view's one filled control), inline
+  size in the footer (`usage_view.rs` footer), and it is disabled
   until the walk ends, because removing a folder while the walk may still be inside it
   would change the totals under it (`session.rs` `review_ready`). Marks made meanwhile
   are kept and counted in the footer;
