@@ -178,7 +178,8 @@ pub(crate) fn breadcrumbs(
         if let Component::Normal(name) = component {
             walked.push(name);
             folders.push(Crumb {
-                label: name.to_string_lossy().into_owned(),
+                label: fileflux::core::places::gvfs_mount_label(&walked)
+                    .unwrap_or_else(|| name.to_string_lossy().into_owned()),
                 kind: CrumbKind::Folder,
                 target: Location::Directory(walked.clone()),
             });
@@ -460,6 +461,29 @@ mod tests {
         assert_eq!(format_entry_size(&entry, Some(3)), "2 KB");
         entry.size = None;
         assert_eq!(format_entry_size(&entry, None), "\u{2014}");
+    }
+
+    #[test]
+    fn a_phone_crumb_shows_the_device_name_and_keeps_the_real_path() {
+        use fileflux::core::Location;
+        use std::path::PathBuf;
+        let raw = "/run/user/1000/gvfs/mtp:host=Google_Pixel_8_39060DLJH0031N";
+        let storage = format!("{raw}/Internal shared storage");
+        let crumbs = breadcrumbs(&Location::Directory(PathBuf::from(&storage)), None);
+        let labels: Vec<&str> = crumbs.iter().map(|crumb| crumb.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "/",
+                "\u{2026}",
+                "1000",
+                "gvfs",
+                "Google Pixel 8",
+                "Internal shared storage"
+            ]
+        );
+        let phone = crumbs.get(4).map(|crumb| crumb.target.clone());
+        assert_eq!(phone, Some(Location::Directory(PathBuf::from(raw))));
     }
 
     #[test]

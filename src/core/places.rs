@@ -217,6 +217,23 @@ pub fn parse_gvfs_name(name: &str) -> (String, VolumeKind) {
     }
 }
 
+/// The friendly name of `path` when it is a gvfs mount itself (a child of a
+/// `gvfs` directory with a `scheme:...` name): `.../gvfs/mtp:host=Pixel_8_X`
+/// is "Pixel 8". Anything else, including what is inside a mount, is `None`
+/// and keeps its own name.
+pub fn gvfs_mount_label(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    if parent.file_name() != Some(OsStr::new("gvfs")) {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    if !name.contains(':') {
+        return None;
+    }
+    let (label, _) = parse_gvfs_name(name);
+    (label != name).then_some(label)
+}
+
 /// The mounts listed in the gvfs directory `root`. Only the names are read:
 /// listing never mounts, stats or opens anything. A missing directory lists
 /// nothing, and no usage is filled in.
@@ -1523,6 +1540,23 @@ tmpfs /run tmpfs rw 0 0\n";
                 "gvfs name {name:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_gvfs_mount_root_is_named_like_its_device() {
+        let pixel = Path::new("/run/user/1000/gvfs/mtp:host=Google_Pixel_8_39060DLJH0031N");
+        assert_eq!(gvfs_mount_label(pixel).as_deref(), Some("Google Pixel 8"));
+        let share = Path::new("/run/user/1000/gvfs/smb-share:server=nas,share=media");
+        assert_eq!(gvfs_mount_label(share).as_deref(), Some("media on nas"));
+        // Only the mount itself: what is inside it keeps its own name, and a
+        // folder that merely looks like one outside gvfs is left alone.
+        assert_eq!(
+            gvfs_mount_label(&pixel.join("Internal shared storage")),
+            None
+        );
+        assert_eq!(gvfs_mount_label(Path::new("/tmp/mtp:host=Phone_1")), None);
+        assert_eq!(gvfs_mount_label(Path::new("/run/user/1000/gvfs")), None);
+        assert_eq!(gvfs_mount_label(Path::new("/")), None);
     }
 
     #[test]

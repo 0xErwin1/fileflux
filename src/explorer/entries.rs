@@ -32,6 +32,7 @@ use gpui::{
     Styled, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::tooltip::Tooltip;
 use image::{Frame, RgbaImage};
 
 use super::actions::{MenuOn, RenameView};
@@ -1064,19 +1065,35 @@ fn render_grid_row(
                     .w_full()
                     .child(super::overlay::renamer(view, weak, true, cx))
                     .into_any_element(),
+                // A definite width makes a long name wrap inside the tile
+                // (without it the second line was centred wider than the
+                // tile and cut on both sides); a name over two lines ends in
+                // an ellipsis and hovering it shows all of it.
                 None => div()
+                    .id(ElementId::Name(
+                        format!("explorer-grid-name-{}", path.display()).into(),
+                    ))
                     .mt(px(NAME_GAP))
-                    .max_w_full()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_size(px(13.0))
                     .line_height(px(NAME_LINE))
                     .line_clamp(2)
+                    // Without it the clamped line holds the rest of the
+                    // name unwrapped and overflows the tile.
+                    .text_ellipsis()
                     .text_center()
                     .text_color(if tile_selected {
                         colors.strong
                     } else {
                         colors.foreground
                     })
-                    .child(name)
+                    .child(name.clone())
+                    .tooltip({
+                        let name = name.clone();
+                        move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                    })
                     .into_any_element(),
             });
         if let Some(subline) = subline {

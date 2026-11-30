@@ -284,10 +284,14 @@ pub(crate) fn tab_label(location: &Location, home: Option<&Path>) -> String {
                 .map_or_else(|| root.to_string_lossy(), |name| name.to_string_lossy())
         ),
         Location::Directory(path) if home == Some(path.as_path()) => "Home".to_owned(),
-        Location::Directory(path) => path.file_name().map_or_else(
-            || path.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        ),
+        Location::Directory(path) => {
+            fileflux::core::places::gvfs_mount_label(path).unwrap_or_else(|| {
+                path.file_name().map_or_else(
+                    || path.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            })
+        }
     }
 }
 
@@ -649,6 +653,13 @@ mod tests {
         assert_eq!(tab_label(&Location::Recent, Some(&home)), "Recent");
         assert_eq!(tab_tooltip(&Location::Recent, None), "Recent files");
         assert_eq!(tab_label(&dir("/home/me"), None), "me");
+        assert_eq!(
+            tab_label(
+                &dir("/run/user/1000/gvfs/mtp:host=Google_Pixel_8_39060DLJH0031N"),
+                None
+            ),
+            "Google Pixel 8"
+        );
     }
 
     #[test]

@@ -1567,6 +1567,16 @@ impl Explorer {
         }
     }
 
+    /// What hovering the content head shows: the label, and for a folder
+    /// its full path beneath it.
+    pub(crate) fn current_tooltip(&self) -> String {
+        let label = self.current_label();
+        match self.tab().state.current() {
+            Location::Directory(path) => format!("{label}\n{}", path.display()),
+            _ => label,
+        }
+    }
+
     /// The current-location label, as the window title and the content head
     /// show it: `Home` for the home directory, `Home Trash` for the home
     /// Trash, else the folder name (or `/` for the filesystem root).
@@ -1587,6 +1597,8 @@ impl Explorer {
                     .is_some_and(|places| *path == places.home)
                 {
                     "Home".to_owned()
+                } else if let Some(label) = fileflux::core::places::gvfs_mount_label(path) {
+                    label
                 } else {
                     path.file_name().map_or_else(
                         || path.to_string_lossy().into_owned(),
@@ -4808,7 +4820,13 @@ impl Explorer {
                     .text_size(px(16.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors.strong)
-                    .child(self.current_label()),
+                    .child(self.current_label())
+                    // The cap may cut the name: hovering it shows all of it
+                    // and where the folder is.
+                    .tooltip({
+                        let full = self.current_tooltip();
+                        move |window, cx| Tooltip::new(full.clone()).build(window, cx)
+                    }),
             )
             .child(
                 div()
