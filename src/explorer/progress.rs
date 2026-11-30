@@ -53,6 +53,9 @@ pub(crate) struct ProgressState {
     /// The item being worked on, for display.
     pub(crate) current: Option<String>,
     pub(crate) unit: Unit,
+    /// Still measuring the work: `total` is what was found so far, and
+    /// nothing counts against it yet.
+    pub(crate) counting: bool,
 }
 
 /// The worker's side of an operation: shared progress, the cancel flag and
@@ -86,6 +89,12 @@ impl Sink {
     /// Sets what "done" is counted against.
     pub(crate) fn set_total(&self, total: u64) {
         self.with_state(|state| state.total = total);
+    }
+
+    /// Whether the worker is still measuring its work (see
+    /// [`ProgressState::counting`]).
+    pub(crate) fn set_counting(&self, counting: bool) {
+        self.with_state(|state| state.counting = counting);
     }
 
     /// Publishes the progress made and the item now being worked on.
@@ -161,7 +170,7 @@ pub(crate) fn card_visible(elapsed: Duration) -> bool {
 
 /// The bar's fill, `None` while the total is unknown (indeterminate).
 pub(crate) fn fraction(state: &ProgressState) -> Option<f32> {
-    if state.total == 0 {
+    if state.total == 0 || state.counting {
         return None;
     }
     Some((state.done as f64 / state.total as f64).min(1.0) as f32)
@@ -172,6 +181,9 @@ pub(crate) fn describe(state: &ProgressState) -> String {
     // An operation that cannot count its work (an archive tool) says so.
     if state.total == 0 && state.done == 0 && state.unit == Unit::Items {
         return "Working\u{2026}".to_owned();
+    }
+    if state.counting {
+        return format!("Counting\u{2026} {} found", format_bytes(state.total));
     }
     match state.unit {
         Unit::Items => format!(

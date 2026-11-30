@@ -167,6 +167,10 @@ pub struct Progress {
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub current: PathBuf,
+    /// The sources are still being measured: `bytes_total` is what was found
+    /// so far and `current` the folder being read. On a slow filesystem (a
+    /// phone over MTP) this phase alone can take minutes.
+    pub counting: bool,
 }
 
 /// Why one item of a transfer failed.
@@ -539,7 +543,33 @@ fn transfer_gated(
     backend: &dyn Backend,
     pause: &PauseGate,
 ) -> TransferReport {
-    let sizes: Vec<u64> = sources.iter().map(|source| tree_size(source)).collect();
+    let mut found = 0u64;
+    let mut sizes: Vec<u64> = Vec::with_capacity(sources.len());
+    for source in sources {
+        let mut size = 0u64;
+        let counted = tree_size(source, &mut size, cancel, pause, &mut |dir: &Path, more| {
+            progress(Progress {
+                bytes_done: 0,
+                bytes_total: found + more,
+                current: dir.to_path_buf(),
+                counting: true,
+            });
+        });
+        found += size;
+        sizes.push(size);
+        if !counted {
+            break;
+        }
+        progress(Progress {
+            bytes_done: 0,
+            bytes_total: found,
+            current: source.clone(),
+            counting: true,
+        });
+    }
+    // A cancelled count leaves sources unmeasured; they are reported as
+    // cancelled by the loop below, which sees the flag first.
+    sizes.resize(sources.len(), 0);
     let mut ctx = Ctx {
         backend,
         progress: &mut progress,
@@ -585,24 +615,36 @@ fn transfer_gated(
     report
 }
 
-/// Sum of regular file sizes under `path`, without following symlinks.
-/// Unreadable parts count as zero; this only feeds progress.
-fn tree_size(path: &Path) -> u64 {
+/// Adds the regular file sizes under `path` to `size`, without following
+/// symlinks; unreadable parts count as zero, as this only feeds progress.
+/// `entered` hears every folder as it is read, with the bytes found so far.
+/// Returns `false` once `cancel` is set: it is checked at every entry, so a
+/// cancel never waits for the rest of a slow tree. A pause holds the count.
+fn tree_size(
+    path: &Path,
+    size: &mut u64,
+    cancel: &AtomicBool,
+    pause: &PauseGate,
+    entered: &mut dyn FnMut(&Path, u64),
+) -> bool {
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return true;
     };
     if meta.is_file() {
-        meta.len()
+        *size += meta.len();
     } else if meta.is_dir() {
-        fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| tree_size(&entry.path()))
-            .sum()
-    } else {
-        0
+        pause.wait_while_paused(cancel);
+        entered(path, *size);
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            if !tree_size(&entry.path(), size, cancel, pause, entered) {
+                return false;
+            }
+        }
     }
+    !cancel.load(Ordering::Relaxed)
 }
 
 /// Deletes `path` for good: a file or link is unlinked (a link is never
@@ -829,6 +871,7 @@ impl Ctx<'_> {
             bytes_done: self.done,
             bytes_total: self.total,
             current: self.current.clone(),
+            counting: false,
         });
     }
 
@@ -2206,6 +2249,7 @@ mod tests {
         );
 
         assert_eq!(report.bytes, 2_500_100);
+        let seen: Vec<Progress> = seen.into_iter().filter(|p| !p.counting).collect();
         assert!(seen.iter().all(|p| p.bytes_total == 2_500_100));
         let last = seen.last().ok_or("no progress")?;
         assert_eq!(last.bytes_done, 2_500_100);
@@ -2222,6 +2266,91 @@ mod tests {
                 >= 2,
             "large files report per chunk"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn counting_reports_the_bytes_found_before_the_copy_starts() -> TestResult {
+        let scratch = Scratch::new("counting")?;
+        let dest = scratch.dir("dest")?;
+        let tree = scratch.dir("tree/a/b")?;
+        fs::write(tree.join("one.bin"), vec![0u8; 300])?;
+        fs::write(scratch.path("tree/two.bin"), vec![0u8; 200])?;
+        let mut seen = Vec::new();
+
+        let report = transfer(
+            &[scratch.path("tree")],
+            &dest,
+            Mode::Copy,
+            no_conflict,
+            |progress| seen.push(progress),
+            &AtomicBool::new(false),
+        );
+
+        assert_eq!(report.bytes, 500);
+        let counted = seen.iter().take_while(|p| p.counting).count();
+        assert!(counted >= 1, "the count is reported before any copy");
+        assert!(
+            seen.iter().skip(counted).all(|p| !p.counting),
+            "counting ends before the copy"
+        );
+        let counting = seen.get(..counted).ok_or("no counting")?;
+        assert!(counting.iter().all(|p| p.bytes_done == 0));
+        assert!(
+            counting
+                .iter()
+                .all(|p| p.current.starts_with(scratch.path("tree"))),
+            "names the folder being counted"
+        );
+        assert!(
+            counting
+                .iter()
+                .zip(counting.iter().skip(1))
+                .all(|(a, b)| a.bytes_total <= b.bytes_total)
+        );
+        assert_eq!(counting.last().map(|p| p.bytes_total), Some(500));
+        assert!(seen.iter().skip(counted).all(|p| p.bytes_total == 500));
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_while_counting_stops_the_count_and_copies_nothing() -> TestResult {
+        let scratch = Scratch::new("counting-cancel")?;
+        let dest = scratch.dir("dest")?;
+        for index in 0..20 {
+            let dir = scratch.dir(&format!("tree/d{index}"))?;
+            fs::write(dir.join("f.bin"), b"data")?;
+        }
+        fs::write(scratch.path("loose.txt"), b"x")?;
+        let cancel = AtomicBool::new(false);
+        let mut counting = 0;
+
+        let report = transfer(
+            &[scratch.path("tree"), scratch.path("loose.txt")],
+            &dest,
+            Mode::Move,
+            no_conflict,
+            |progress| {
+                if progress.counting {
+                    counting += 1;
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            &cancel,
+        );
+
+        assert_eq!(counting, 1, "the count stops at the first check");
+        assert!(report.cancelled);
+        assert_eq!(report.items.len(), 2, "every source is reported");
+        assert!(
+            report
+                .items
+                .iter()
+                .all(|item| matches!(item.outcome, ItemOutcome::Failed(TransferError::Cancelled)))
+        );
+        assert!(names(&dest)?.is_empty());
+        assert!(scratch.path("tree/d19/f.bin").exists());
+        assert!(scratch.path("loose.txt").exists());
         Ok(())
     }
 

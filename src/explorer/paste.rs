@@ -545,6 +545,7 @@ pub(crate) fn run_paste(job: PasteJob, sink: &Sink) -> Report {
         mode.transfer_mode(),
         &mut decide,
         |progress| {
+            sink.set_counting(progress.counting);
             sink.set_total(progress.bytes_total);
             let name = progress.current.file_name().map_or_else(
                 || progress.current.to_string_lossy().into_owned(),

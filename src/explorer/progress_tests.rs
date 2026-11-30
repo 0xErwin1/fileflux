@@ -10,6 +10,7 @@ fn state(done: u64, total: u64, unit: Unit) -> ProgressState {
         total,
         current: None,
         unit,
+        counting: false,
     }
 }
 
@@ -29,6 +30,29 @@ fn the_bar_fraction_is_unknown_without_a_total_and_clamped_to_one() {
     assert_eq!(fraction(&state(3, 10, Unit::Items)), Some(0.3));
     assert_eq!(fraction(&state(10, 10, Unit::Items)), Some(1.0));
     assert_eq!(fraction(&state(12, 10, Unit::Items)), Some(1.0));
+}
+
+/// Before a copy can count against a total, it measures its sources; on a
+/// phone that takes long enough to need its own words and no fake bar.
+#[test]
+fn a_transfer_still_counting_says_so_with_the_bytes_found() {
+    let worker = Sink::new(Unit::Bytes);
+    worker.set_counting(true);
+    worker.set_total(340_000_000);
+    let counting = worker.snapshot();
+    assert_eq!(
+        describe(&counting),
+        format!("Counting\u{2026} {} found", format_bytes(340_000_000))
+    );
+    assert_eq!(fraction(&counting), None, "no bar fill while counting");
+    assert_eq!(eta_label(&counting, Duration::from_secs(60)), None);
+
+    worker.set_counting(false);
+    worker.advance(1_500, "a.bin");
+    assert_eq!(
+        describe(&worker.snapshot()),
+        format!("{} of {}", format_bytes(1_500), format_bytes(340_000_000))
+    );
 }
 
 #[test]
@@ -97,6 +121,7 @@ fn the_sink_shares_progress_and_cancellation_between_clones() {
             total: 4,
             current: Some("a.txt".to_owned()),
             unit: Unit::Items,
+            counting: false,
         }
     );
     sink.request_cancel();
