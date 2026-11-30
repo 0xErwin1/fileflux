@@ -426,8 +426,10 @@ fn the_others_tile_is_found_under_the_pointer_with_what_it_folds() -> io::Result
     let (rect, count, bytes) = cache
         .tiles()
         .iter()
+        // The top level's tail. A folder's own bytes (4 KiB on ext4) fold
+        // into a nested `Others` of no child, which is not the one meant.
         .find_map(|tile| match tile.kind {
-            fileflux::core::treemap::Kind::Others { count, bytes } => {
+            fileflux::core::treemap::Kind::Others { count, bytes } if tile.depth == 0 => {
                 Some((tile.rect, count, bytes))
             }
             _ => None,
