@@ -26,7 +26,7 @@ Fileflux is Linux-only and has no stable release yet.
 nix run github:0xErwin1/fileflux/nightly#fileflux-nightly
 ```
 
-Use the `nightly` ref: the hashes of the prebuilt binary are only valid there, not on `main`. The flake also offers an overlay (`overlays.default`) that provides `pkgs.fileflux`, `pkgs.fileflux-source` and `pkgs.fileflux-nightly`.
+Use the `nightly` ref: the hashes of the prebuilt binary are only valid there, not on `main`. The Nix packages bring the command-line tools Fileflux runs (`bsdtar`, `gio`, `udisksctl`, `lsblk`, `eject`, `xdg-open`), used only when the system has none. The services behind them are the system's: on NixOS, enable `services.gvfs.enable` for Connect to Server and phones, and `services.udisks2.enable` for mounting drives. The flake also offers an overlay (`overlays.default`) that provides `pkgs.fileflux`, `pkgs.fileflux-source` and `pkgs.fileflux-nightly`.
 
 **From source, with Nix:**
 

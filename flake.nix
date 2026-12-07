@@ -82,6 +82,20 @@
             ]
           );
 
+          # Programs Fileflux runs as child processes, appended to PATH so the
+          # system's own copies win: gio must match the system's gvfs modules
+          # and udisksctl the system's udisks daemon. gvfs (network mounts,
+          # phones) and udisks2 (drives) remain system services; these provide
+          # only the client tools. pkexec is never supplied here: it has to be
+          # the system's setuid wrapper.
+          runtimeTools = with pkgs; [
+            libarchive # bsdtar: Compress and Extract
+            glib.bin # gio: Connect to Server, gvfs unmount, unlock
+            udisks # udisksctl: mount, unmount, lock
+            util-linux # lsblk, eject
+            xdg-utils # xdg-open, xdg-mime
+          ];
+
           # Only tracked files reach the build in a git checkout, but filter
           # the common build output anyway so a plain directory copy also
           # builds.
@@ -147,7 +161,7 @@
               wrapProgram $out/bin/fileflux \
                 --prefix LD_LIBRARY_PATH : "${runtimeLibraryPath}" \
                 --suffix LD_LIBRARY_PATH : "/run/opengl-driver/lib:/usr/lib/x86_64-linux-gnu:/usr/lib64:/usr/lib" \
-                --suffix PATH : "${lib.makeBinPath [ pkgs.libarchive ]}" \
+                --suffix PATH : "${lib.makeBinPath runtimeTools}" \
                 --run 'export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"' \
                 --suffix XDG_DATA_DIRS : "${pkgs.ffmpegthumbnailer}/share"
             '';
@@ -180,6 +194,7 @@
             buildInputs
             nativeBuildInputs
             runtimeLibraryPath
+            runtimeTools
             fileffluxSource
             hasNightly
             fileffluxNightly
@@ -217,6 +232,9 @@
             inherit buildInputs;
             # libarchive provides bsdtar, which Compress/Extract run and the
             # archive tests exercise; ffmpegthumbnailer thumbnails videos.
+            # The other `runtimeTools` stay out: mkShell prepends to PATH, so
+            # they would shadow the system's gio and udisksctl, which must
+            # match the running gvfs and udisks services.
             nativeBuildInputs = nativeBuildInputs ++ [
               rustToolchain
               pkgs.libarchive

@@ -31,7 +31,13 @@
   libxi,
   vulkan-loader,
   alsa-lib,
+  # Programs run as child processes: must mirror `runtimeTools` in
+  # flake.nix.
   libarchive,
+  glib,
+  udisks,
+  util-linux,
+  xdg-utils,
   ffmpegthumbnailer,
   stdenv_cc_libs ? stdenv.cc.cc.lib,
   # Which info file to read. Fileflux has no stable release channel yet, so
@@ -201,7 +207,15 @@ stdenv.mkDerivation {
         ]
       }" \
       --suffix LD_LIBRARY_PATH : "/run/opengl-driver/lib" \
-      --suffix PATH : "${lib.makeBinPath [ libarchive ]}" \
+      --suffix PATH : "${
+        lib.makeBinPath [
+          libarchive
+          glib.bin
+          udisks
+          util-linux
+          xdg-utils
+        ]
+      }" \
       --run 'export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"' \
       --suffix XDG_DATA_DIRS : "${ffmpegthumbnailer}/share"
   '';
