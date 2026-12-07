@@ -91,7 +91,7 @@
           runtimeTools = with pkgs; [
             libarchive # bsdtar: Compress and Extract
             glib.bin # gio: Connect to Server, gvfs unmount, unlock
-            udisks # udisksctl: mount, unmount, lock
+            udisks # udisksctl: mount, unmount, lock, power off
             util-linux # lsblk, eject
             xdg-utils # xdg-open, xdg-mime
           ];
@@ -181,7 +181,10 @@
           hasNightly = builtins.elem system nightlySystems;
           fileffluxNightly =
             if hasNightly then
-              pkgs.callPackage ./nix/binary.nix { infoFile = ./nix/nightly-info.nix; }
+              pkgs.callPackage ./nix/binary.nix {
+                infoFile = ./nix/nightly-info.nix;
+                inherit runtimeTools;
+              }
             else
               null;
 
