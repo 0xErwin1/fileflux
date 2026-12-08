@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use secrecy::{ExposeSecret as _, SecretString};
+
 use super::{
-    Answer, MountEvent, MountOutcome, MountSession, Prompt, PromptKind, PromptScanner, Scheme,
-    Secret, ServerUri, UriError, mount_target, mounted_name, spawn_mount, spawn_unlock,
-    wait_for_mount,
+    Answer, FormField, MountEvent, MountOutcome, MountSession, PasswordPolicy, Prompt, PromptKind,
+    PromptReply, PromptScanner, Protocol, Scheme, Secret, ServerForm, ServerUri, UriError,
+    build_uri, mount_target, mounted_name, preview, spawn_mount, spawn_unlock, wait_for_mount,
 };
 use crate::core::bookmarks::{self, NetworkBookmark};
 use crate::core::devices::{self, UnlockTarget, unlock_target};
@@ -1012,4 +1014,354 @@ fn the_mount_is_waited_for_in_the_gvfs_directory() {
         None,
         "a missing gvfs directory lists nothing"
     );
+}
+
+// --- the Connect to Server form -----------------------------------------------
+
+fn form(protocol: Protocol, host: &str) -> ServerForm {
+    ServerForm {
+        protocol,
+        host: host.to_owned(),
+        ..ServerForm::default()
+    }
+}
+
+fn built(form: &ServerForm) -> String {
+    build_uri(form).expect("the form is valid").to_string()
+}
+
+#[test]
+fn sftp_builds_user_port_and_folder_and_omits_the_default_port() {
+    let mut f = form(Protocol::Sftp, "Files.Example.org");
+    f.user = "ana".to_owned();
+    f.path = "/srv/share".to_owned();
+    assert_eq!(built(&f), "sftp://ana@files.example.org/srv/share");
+    f.port = "22".to_owned();
+    assert_eq!(built(&f), "sftp://ana@files.example.org/srv/share");
+    f.port = "2222".to_owned();
+    assert_eq!(built(&f), "sftp://ana@files.example.org:2222/srv/share");
+    f.user.clear();
+    f.path.clear();
+    assert_eq!(built(&f), "sftp://files.example.org:2222/");
+}
+
+#[test]
+fn smb_builds_domain_share_and_folder_and_guest_drops_the_account() {
+    let mut f = form(Protocol::Smb, "nas.local");
+    f.share = "media".to_owned();
+    f.path = "photos/2026".to_owned();
+    f.domain = "HOME".to_owned();
+    f.user = "ana".to_owned();
+    assert_eq!(built(&f), "smb://HOME;ana@nas.local/media/photos/2026");
+    f.domain.clear();
+    assert_eq!(built(&f), "smb://ana@nas.local/media/photos/2026");
+    f.domain = "HOME".to_owned();
+    f.anonymous = true;
+    assert_eq!(built(&f), "smb://nas.local/media/photos/2026");
+    f.anonymous = false;
+    f.user.clear();
+    assert_eq!(
+        built(&f),
+        "smb://nas.local/media/photos/2026",
+        "a domain needs a user"
+    );
+    f.path.clear();
+    assert_eq!(built(&f), "smb://nas.local/media");
+}
+
+#[test]
+fn ftp_and_ftps_build_and_anonymous_drops_the_user() {
+    let mut f = form(Protocol::Ftp, "files.example.org");
+    f.user = "backup".to_owned();
+    f.path = "pub".to_owned();
+    f.port = "21".to_owned();
+    assert_eq!(built(&f), "ftp://backup@files.example.org/pub");
+    f.anonymous = true;
+    assert_eq!(built(&f), "ftp://files.example.org/pub");
+    f.protocol = Protocol::Ftps;
+    f.port = "990".to_owned();
+    assert_eq!(built(&f), "ftps://files.example.org:990/pub");
+}
+
+#[test]
+fn an_anonymous_flag_means_nothing_to_a_protocol_without_one() {
+    let mut f = form(Protocol::Sftp, "h");
+    f.user = "ana".to_owned();
+    f.anonymous = true;
+    assert_eq!(built(&f), "sftp://ana@h/");
+}
+
+#[test]
+fn webdav_builds_an_optional_port_and_a_path() {
+    let mut f = form(Protocol::Dav, "nas.local");
+    f.user = "ana".to_owned();
+    f.path = "/remote.php/webdav".to_owned();
+    assert_eq!(built(&f), "dav://ana@nas.local/remote.php/webdav");
+    f.port = "8080".to_owned();
+    assert_eq!(built(&f), "dav://ana@nas.local:8080/remote.php/webdav");
+    f.protocol = Protocol::Davs;
+    f.port = "443".to_owned();
+    assert_eq!(built(&f), "davs://ana@nas.local/remote.php/webdav");
+}
+
+#[test]
+fn nextcloud_derives_its_path_from_the_user() {
+    let mut f = form(Protocol::Nextcloud, "cloud.example.org");
+    f.user = "ana".to_owned();
+    f.path = "ignored".to_owned();
+    f.port = "8443".to_owned();
+    assert_eq!(
+        built(&f),
+        "davs://ana@cloud.example.org/remote.php/dav/files/ana/"
+    );
+    f.user = "ana b@c".to_owned();
+    assert_eq!(
+        built(&f),
+        "davs://ana%20b%40c@cloud.example.org/remote.php/dav/files/ana%20b%40c/"
+    );
+}
+
+#[test]
+fn an_ipv6_host_gets_its_brackets() {
+    let mut f = form(Protocol::Sftp, "fe80::1");
+    f.port = "2222".to_owned();
+    assert_eq!(built(&f), "sftp://[fe80::1]:2222/");
+    f.host = "[::1]".to_owned();
+    f.port.clear();
+    assert_eq!(built(&f), "sftp://[::1]/");
+    f.host = "not:ipv6".to_owned();
+    assert_eq!(build_uri(&f).expect_err("refused").field, FormField::Host);
+}
+
+#[test]
+fn the_form_refuses_what_is_missing_or_wrong_and_says_where() {
+    let refused = |f: &ServerForm| build_uri(f).expect_err("the form is refused");
+    let empty = form(Protocol::Sftp, "  ");
+    assert_eq!(
+        (refused(&empty).field, refused(&empty).message),
+        (FormField::Host, "Host is required".to_owned())
+    );
+    let server = form(Protocol::Nextcloud, "");
+    assert_eq!(refused(&server).message, "Server is required");
+    let mut smb = form(Protocol::Smb, "nas");
+    assert_eq!(
+        (refused(&smb).field, refused(&smb).message),
+        (FormField::Share, "Share is required".to_owned())
+    );
+    smb.share = "/".to_owned();
+    assert_eq!(refused(&smb).field, FormField::Share);
+    let mut nextcloud = form(Protocol::Nextcloud, "cloud");
+    assert_eq!(refused(&nextcloud).field, FormField::User);
+    nextcloud.user = "ana".to_owned();
+    assert!(build_uri(&nextcloud).is_ok());
+    for port in ["0", "65536", "abc", "-1", "22 2"] {
+        let mut f = form(Protocol::Sftp, "h");
+        f.port = port.to_owned();
+        let error = refused(&f);
+        assert_eq!(error.field, FormField::Port, "{port}");
+        assert_eq!(error.message, UriError::InvalidPort.to_string());
+    }
+    for host in ["sftp://h", "h/path", "bob@h", "bob:pw@h", "a b", "h?x"] {
+        let f = form(Protocol::Sftp, host);
+        assert_eq!(refused(&f).field, FormField::Host, "{host}");
+    }
+}
+
+#[test]
+fn the_preview_names_what_is_missing_and_never_holds_a_password() {
+    let mut f = form(Protocol::Sftp, "");
+    assert_eq!(preview(&f), "sftp://host/");
+    f.host = "files.example.org".to_owned();
+    f.user = "ana".to_owned();
+    f.port = "99999".to_owned();
+    assert_eq!(
+        preview(&f),
+        "sftp://ana@files.example.org/",
+        "a bad port is left out"
+    );
+    assert_eq!(preview(&form(Protocol::Smb, "")), "smb://host/share");
+    assert_eq!(
+        preview(&form(Protocol::Nextcloud, "")),
+        "davs://user@server/remote.php/dav/files/user/"
+    );
+    // A password typed into the wrong field never reaches the preview.
+    let leaked = form(Protocol::Sftp, "ana:hunter2@host");
+    assert_eq!(preview(&leaked), "");
+    let mut user = form(Protocol::Sftp, "host");
+    user.user = "ana:hunter2".to_owned();
+    assert_eq!(preview(&user), "");
+    assert_eq!(
+        build_uri(&user),
+        Err(super::FormError {
+            field: FormField::User,
+            message: UriError::PasswordInUri.to_string()
+        })
+    );
+}
+
+#[test]
+fn a_recent_server_fills_the_form_and_builds_the_same_address() {
+    for text in [
+        "sftp://ana@files.example.org:2222/srv/share",
+        "sftp://files.example.org/",
+        "smb://HOME;ana@nas.local/media/photos/2026",
+        "smb://nas.local/media",
+        "ftp://backup@h/pub",
+        "ftps://h:990/pub",
+        "dav://ana@h:8080/a%20b",
+        "davs://ana@h/remote.php/webdav",
+        "davs://ana@cloud.example.org/remote.php/dav/files/ana/",
+        "sftp://[fe80::1]:2222/x",
+    ] {
+        let original = uri(text);
+        let f = ServerForm::from_uri(&original);
+        assert_eq!(build_uri(&f), Ok(original), "{text}");
+    }
+    let nextcloud =
+        ServerForm::from_uri(&uri("davs://ana@c.example.org/remote.php/dav/files/ana/"));
+    assert_eq!(nextcloud.protocol, Protocol::Nextcloud);
+    let guest = ServerForm::from_uri(&uri("smb://nas.local/media"));
+    assert!(guest.anonymous);
+    let account = ServerForm::from_uri(&uri("smb://HOME;ana@nas.local/media/x"));
+    assert!(!account.anonymous);
+    assert_eq!(
+        (
+            account.domain.as_str(),
+            account.user.as_str(),
+            account.share.as_str(),
+            account.path.as_str()
+        ),
+        ("HOME", "ana", "media", "x")
+    );
+}
+
+#[test]
+fn an_address_with_a_password_is_still_refused_by_the_parser() {
+    assert_eq!(
+        ServerUri::parse("sftp://user:secret@host"),
+        Err(UriError::PasswordInUri)
+    );
+}
+
+fn secret(text: &str) -> SecretString {
+    SecretString::from(text.to_owned())
+}
+
+fn password_prompt() -> Prompt {
+    Prompt::Text {
+        kind: PromptKind::Password,
+        label: "Password".to_owned(),
+        default: None,
+        message: Vec::new(),
+    }
+}
+
+#[test]
+fn the_typed_password_wins_over_the_stored_one_and_goes_out_once() {
+    let mut policy = PasswordPolicy::new(Some(secret("typed")), Some(secret("stored")));
+    assert!(
+        matches!(policy.reply(&password_prompt()), PromptReply::Use(s) if s.expose_secret() == "typed")
+    );
+    assert!(matches!(
+        policy.reply(&password_prompt()),
+        PromptReply::AskUser
+    ));
+    let mut stored = PasswordPolicy::new(None, Some(secret("stored")));
+    assert!(
+        matches!(stored.reply(&password_prompt()), PromptReply::Use(s) if s.expose_secret() == "stored")
+    );
+    let mut empty_typed = PasswordPolicy::new(Some(secret("")), Some(secret("stored")));
+    assert!(
+        matches!(empty_typed.reply(&password_prompt()), PromptReply::Use(s) if s.expose_secret() == "stored")
+    );
+    let mut none = PasswordPolicy::new(Some(secret("")), None);
+    assert!(matches!(
+        none.reply(&password_prompt()),
+        PromptReply::AskUser
+    ));
+}
+
+#[test]
+fn other_prompts_are_never_answered_by_the_policy_and_keep_the_password_for_later() {
+    let mut policy = PasswordPolicy::new(None, Some(secret("stored")));
+    let user = Prompt::Text {
+        kind: PromptKind::User,
+        label: "User".to_owned(),
+        default: None,
+        message: Vec::new(),
+    };
+    let question = Prompt::Question {
+        message: vec!["Host key".to_owned()],
+        choices: vec![
+            (1, "Log In Anyway".to_owned()),
+            (2, "Cancel Login".to_owned()),
+        ],
+    };
+    assert!(matches!(policy.reply(&user), PromptReply::AskUser));
+    assert!(matches!(policy.reply(&question), PromptReply::AskUser));
+    assert!(matches!(
+        policy.reply(&password_prompt()),
+        PromptReply::Use(_)
+    ));
+}
+
+#[test]
+fn a_wrong_stored_password_is_tried_once_and_then_the_person_is_asked() {
+    let scratch = Scratch::new("stored-password");
+    let dir = scratch.0.display();
+    let gio = scratch.gio(&format!(
+        r#"printf 'Password: '
+read first
+printf '%s\n' "$first" >> '{dir}/stdin'
+printf 'Password: '
+read second
+printf '%s\n' "$second" >> '{dir}/stdin'
+if [ "$second" = 'new-pw' ]; then exit 0; fi
+printf 'gio: denied\n' >&2
+exit 2"#
+    ));
+    let session = start(&gio, &uri("sftp://bob@example.com/"));
+    let mut policy = PasswordPolicy::new(None, Some(secret("old-pw")));
+    let mut asked = 0;
+    let outcome = loop {
+        match next(&session) {
+            MountEvent::Prompt(prompt) => match policy.reply(&prompt) {
+                PromptReply::Use(password) => session
+                    .control
+                    .answer(Answer::Line(Secret::from_secret(&password))),
+                PromptReply::AskUser => {
+                    asked += 1;
+                    session.control.answer(Answer::Line(Secret::new("new-pw")));
+                }
+            },
+            MountEvent::Done(outcome) => break outcome,
+        }
+    };
+    assert_eq!(outcome, MountOutcome::Mounted);
+    assert_eq!(asked, 1, "only the second prompt reached the person");
+    assert_eq!(scratch.read("stdin"), "old-pw\nnew-pw\n");
+}
+
+#[test]
+fn a_stored_password_stays_out_of_argv_and_the_environment() {
+    let scratch = Scratch::new("stored-argv");
+    let gio = asking_gio(&scratch, "stored-Pw");
+    let session = start(&gio, &uri("sftp://example.com/srv"));
+    let mut policy = PasswordPolicy::new(None, Some(secret("stored-Pw")));
+    loop {
+        match next(&session) {
+            MountEvent::Prompt(prompt) => match policy.reply(&prompt) {
+                PromptReply::Use(password) => session
+                    .control
+                    .answer(Answer::Line(Secret::from_secret(&password))),
+                PromptReply::AskUser => session.control.answer(Answer::Line(Secret::new("bob"))),
+            },
+            MountEvent::Done(outcome) => {
+                assert_eq!(outcome, MountOutcome::Mounted);
+                break;
+            }
+        }
+    }
+    assert!(!scratch.read("argv").contains("stored-Pw"));
+    assert!(!scratch.read("env").contains("stored-Pw"));
 }

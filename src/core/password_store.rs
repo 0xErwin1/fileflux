@@ -150,7 +150,71 @@ pub fn server_secret_key(uri: &ServerUri) -> String {
     key
 }
 
-/// The keyring-backed store, over the pure-Rust zbus Secret Service client.
+/// What a keyring call was for, to word a notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Save,
+    Forget,
+}
+
+/// The saved password of `uri`'s account, if any.
+///
+/// # Errors
+///
+/// A locked, silent or failing keyring.
+pub fn stored_password(
+    store: &dyn SecretStore,
+    uri: &ServerUri,
+) -> Result<Option<SecretString>, SecretError> {
+    store.get(&server_secret_key(uri))
+}
+
+/// Saves `password` as the one of `uri`'s account.
+///
+/// # Errors
+///
+/// No keyring, or a locked, silent or failing one.
+pub fn remember_password(
+    store: &dyn SecretStore,
+    uri: &ServerUri,
+    password: &SecretString,
+) -> Result<(), SecretError> {
+    store.set(&server_secret_key(uri), password)
+}
+
+/// Removes the saved password of `uri`'s account. Without a keyring there is
+/// nothing saved, so [`SecretError::Unavailable`] is not a failure here.
+///
+/// # Errors
+///
+/// A locked, silent or failing keyring.
+pub fn forget_password(store: &dyn SecretStore, uri: &ServerUri) -> Result<(), SecretError> {
+    match store.delete(&server_secret_key(uri)) {
+        Err(SecretError::Unavailable) => Ok(()),
+        other => other,
+    }
+}
+
+/// The notice for a failed keyring call. A timeout is indeterminate (the call
+/// may still complete later), so it says so instead of claiming nothing
+/// changed. Never holds a password.
+#[must_use]
+pub fn failure_notice(action: Action, error: &SecretError) -> String {
+    match (action, error) {
+        (Action::Save, SecretError::Timeout) => {
+            format!("{error}. The password may or may not have been saved")
+        }
+        (Action::Forget, SecretError::Timeout) => {
+            format!("{error}. The saved password may or may not have been removed")
+        }
+        _ => error.to_string(),
+    }
+}
+
+/// The keyring-backed store, over the Secret Service through the `keyring`
+/// crate's async (zbus) backend, so there is no libdbus to link. That backend
+/// brings zbus 4.4, a second D-Bus stack next to the zbus 5 the app uses for
+/// its own D-Bus service: the two share the `async-io` runtime but no code.
 /// Linux only, like the `keyring` dependency itself.
 #[cfg(target_os = "linux")]
 mod keyring_store {
@@ -302,6 +366,11 @@ mod keyring_store {
         /// further ones wait out the cooldown and answer `Timeout` at once,
         /// because each would cost the caller another timeout and leave
         /// another abandoned worker behind.
+        ///
+        /// A call that answers releases the hold, including one that started
+        /// before the call that timed out and answers after it: the hold is
+        /// then lifted early and at most one more call pays the timeout. A
+        /// late finish of the timed-out call itself never lifts it.
         fn bounded_held<T, Call>(
             &self,
             hold: &Hold,
@@ -358,8 +427,9 @@ mod keyring_store {
         /// Runs `probe` under the bound and reads the outcome like DBFlux: a
         /// reachable or locked keyring is available (a locked one reports its
         /// own error per call instead of silently dropping passwords), and so
-        /// is one that does not answer in time. Only a probe that reports a
-        /// failure disables the store.
+        /// is one that does not answer in time, which also holds reads back
+        /// for the cooldown. Only a probe that reports a failure disables the
+        /// store.
         pub(super) fn check_availability_with<Call>(&self, probe: Call) -> bool
         where
             Call: FnOnce() -> Result<bool, SecretError> + Send + 'static,
@@ -367,6 +437,9 @@ mod keyring_store {
             match self.bounded("availability probe", probe) {
                 Ok(available) => available,
                 Err(SecretError::Timeout) => {
+                    // The probe is a read: a service that is silent now would
+                    // make the first lookups wait out the bound again.
+                    self.read_hold.engage();
                     log::warn!(
                         "The keyring did not answer the availability probe; treating it as present but locked"
                     );
@@ -623,6 +696,25 @@ mod keyring_store {
                 store.write_hold.is_active(),
                 "the late write finished, the hold stays"
             );
+        }
+
+        #[test]
+        fn a_silent_probe_holds_later_reads_back() {
+            let store = silent_store();
+            assert!(store.check_availability_with(|| {
+                std::thread::sleep(Duration::from_secs(30));
+                Ok(true)
+            }));
+            assert!(
+                store.read_hold.is_active(),
+                "a keyring that did not answer the probe must not stall every lookup"
+            );
+            let started = Instant::now();
+            let read: Result<(), SecretError> =
+                store.bounded_read("get", || panic!("a silent service must not be asked again"));
+            assert_eq!(read, Err(SecretError::Timeout));
+            assert!(started.elapsed() < Duration::from_millis(20));
+            assert!(!store.write_hold.is_active(), "writes are not held");
         }
 
         #[test]
@@ -901,6 +993,67 @@ mod tests {
             SecretError::Platform("boom".to_owned()).to_string(),
             "System keyring error: boom"
         );
+    }
+
+    #[test]
+    fn a_password_is_saved_read_and_forgotten_by_account() {
+        let store = FakeSecretStore::new();
+        let uri = ServerUri::parse("sftp://bob@example.com/srv").expect("valid");
+        let other_path = ServerUri::parse("sftp://bob@example.com/home").expect("valid");
+        assert!(matches!(stored_password(&store, &uri), Ok(None)));
+        remember_password(&store, &uri, &password("pw")).expect("saved");
+        assert!(
+            matches!(stored_password(&store, &other_path), Ok(Some(s)) if s.expose_secret() == "pw"),
+            "one password per account, whatever the folder"
+        );
+        assert_eq!(forget_password(&store, &uri), Ok(()));
+        assert!(matches!(stored_password(&store, &uri), Ok(None)));
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn forgetting_without_a_keyring_is_silent_and_other_failures_are_not() {
+        let uri = ServerUri::parse("sftp://bob@example.com/").expect("valid");
+        assert_eq!(forget_password(&NoopSecretStore, &uri), Ok(()));
+        let store = FakeSecretStore::new();
+        store.set_available(false);
+        assert_eq!(forget_password(&store, &uri), Ok(()));
+
+        struct Silent;
+        impl SecretStore for Silent {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn get(&self, _: &str) -> Result<Option<SecretString>, SecretError> {
+                Err(SecretError::Timeout)
+            }
+            fn set(&self, _: &str, _: &SecretString) -> Result<(), SecretError> {
+                Err(SecretError::Timeout)
+            }
+            fn delete(&self, _: &str) -> Result<(), SecretError> {
+                Err(SecretError::Timeout)
+            }
+        }
+        assert_eq!(forget_password(&Silent, &uri), Err(SecretError::Timeout));
+        assert_eq!(
+            remember_password(&NoopSecretStore, &uri, &password("pw")),
+            Err(SecretError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn a_timeout_notice_does_not_claim_nothing_was_written() {
+        let timeout = SecretError::Timeout;
+        let save = failure_notice(Action::Save, &timeout);
+        let forget = failure_notice(Action::Forget, &timeout);
+        assert!(save.starts_with("The system keyring did not answer in time"));
+        assert!(save.ends_with("may or may not have been saved"), "{save}");
+        assert!(
+            forget.ends_with("may or may not have been removed"),
+            "{forget}"
+        );
+        let locked = SecretError::Locked(Access::Write);
+        assert_eq!(failure_notice(Action::Save, &locked), locked.to_string());
     }
 
     #[test]

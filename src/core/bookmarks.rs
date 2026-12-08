@@ -273,6 +273,32 @@ impl BookmarkFile {
         true
     }
 
+    /// Appends the network bookmark `uri` (as `uri label`) unless it is one
+    /// already; whether it did. Other lines keep their bytes.
+    fn append_network(&mut self, uri: &ServerUri, label: Option<&str>) -> bool {
+        if self.network().iter().any(|known| known.uri == *uri) {
+            return false;
+        }
+        // A label with a control character would split the line.
+        let label = label
+            .map(str::trim)
+            .filter(|label| !label.is_empty() && !label.chars().any(char::is_control));
+        let eol = self.eol();
+        if let Some(last) = self.lines.last_mut()
+            && !last.raw.ends_with(b"\n")
+        {
+            last.raw.extend_from_slice(eol);
+        }
+        let mut raw = uri.to_string().into_bytes();
+        if let Some(label) = label {
+            raw.push(b' ');
+            raw.extend_from_slice(label.as_bytes());
+        }
+        raw.extend_from_slice(eol);
+        self.lines.push(parse_line(&raw));
+        true
+    }
+
     /// Drops every line of `folder`; whether any went.
     fn drop_folder(&mut self, folder: &Path) -> bool {
         let before = self.lines.len();
@@ -511,6 +537,18 @@ pub fn add_observed(
 /// Any I/O failure; the file is left as it was.
 pub fn remove(path: &Path, folder: &Path) -> io::Result<bool> {
     update(path, &mut || {}, |file| file.drop_folder(folder))
+}
+
+/// Adds the server `uri` as the last bookmark, with `label` after its
+/// address when there is one; `false` when it already is one (nothing is
+/// written). A label with a control character is left out. The file is
+/// created when missing and every other line keeps its bytes.
+///
+/// # Errors
+///
+/// Any I/O failure; the file is left as it was.
+pub fn add_network(path: &Path, uri: &ServerUri, label: Option<&str>) -> io::Result<bool> {
+    update(path, &mut || {}, |file| file.append_network(uri, label))
 }
 
 /// Removes every line of the network bookmark `uri`; `false` when there was

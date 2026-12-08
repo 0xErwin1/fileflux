@@ -31,6 +31,8 @@ use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+use secrecy::{ExposeSecret as _, SecretString};
+
 use super::child;
 use super::devices::{UnlockTarget, unlock_args};
 
@@ -314,6 +316,373 @@ fn decode(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+// --- the Connect to Server form -------------------------------------------------
+
+/// What the Connect to Server form offers in its protocol dropdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Protocol {
+    #[default]
+    Sftp,
+    Smb,
+    Ftp,
+    Ftps,
+    Dav,
+    Davs,
+    /// Nextcloud and ownCloud: WebDAV over HTTPS at a path the user name
+    /// derives.
+    Nextcloud,
+}
+
+impl Protocol {
+    /// The dropdown's rows, in order.
+    pub const ALL: [Self; 7] = [
+        Self::Sftp,
+        Self::Smb,
+        Self::Ftp,
+        Self::Ftps,
+        Self::Dav,
+        Self::Davs,
+        Self::Nextcloud,
+    ];
+
+    /// The row's name.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sftp => "SFTP",
+            Self::Smb => "SMB (Windows share)",
+            Self::Ftp => "FTP",
+            Self::Ftps => "FTPS (FTP over TLS)",
+            Self::Dav => "WebDAV",
+            Self::Davs => "WebDAV over HTTPS",
+            Self::Nextcloud => "Nextcloud / ownCloud",
+        }
+    }
+
+    /// The scheme the protocol connects with.
+    #[must_use]
+    pub fn scheme(self) -> Scheme {
+        match self {
+            Self::Sftp => Scheme::Sftp,
+            Self::Smb => Scheme::Smb,
+            Self::Ftp => Scheme::Ftp,
+            Self::Ftps => Scheme::Ftps,
+            Self::Dav => Scheme::Dav,
+            Self::Davs | Self::Nextcloud => Scheme::Davs,
+        }
+    }
+
+    /// The port used when the port field is empty; none for smb.
+    #[must_use]
+    pub fn default_port(self) -> Option<u16> {
+        self.scheme().default_port()
+    }
+
+    /// Whether the form shows a Port field.
+    #[must_use]
+    pub fn has_port(self) -> bool {
+        !matches!(self, Self::Smb | Self::Nextcloud)
+    }
+
+    /// What the optional "no account" checkbox is called: guest for smb,
+    /// anonymous for ftp and ftps; the others have none.
+    #[must_use]
+    pub fn anonymous_label(self) -> Option<&'static str> {
+        match self {
+            Self::Smb => Some("Connect as guest"),
+            Self::Ftp | Self::Ftps => Some("Anonymous"),
+            _ => None,
+        }
+    }
+}
+
+/// The fields of the form, as typed. There is no password here: the address
+/// built from it never holds one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerForm {
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: String,
+    pub share: String,
+    pub path: String,
+    pub domain: String,
+    pub user: String,
+    /// "Connect as guest" or "Anonymous": no user, no domain, no password.
+    pub anonymous: bool,
+}
+
+/// The form field a refusal belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormField {
+    Host,
+    Port,
+    Share,
+    User,
+}
+
+/// Why the form cannot become an address, and where to show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormError {
+    pub field: FormField,
+    pub message: String,
+}
+
+impl std::fmt::Display for FormError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for FormError {}
+
+/// `text` with everything but letters, digits and `-._~` (and `/` when
+/// `keep_slash`) written as `%XX`.
+fn encode(text: &str, keep_slash: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~')
+            || (keep_slash && byte == b'/')
+        {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn refuse(field: FormField, message: impl Into<String>) -> FormError {
+    FormError {
+        field,
+        message: message.into(),
+    }
+}
+
+/// The host field as the host part of an address: an IPv6 address gets its
+/// brackets.
+fn form_host(form: &ServerForm) -> Result<String, FormError> {
+    let host = form.host.trim();
+    if host.is_empty() {
+        let name = if form.protocol == Protocol::Nextcloud {
+            "Server"
+        } else {
+            "Host"
+        };
+        return Err(refuse(FormField::Host, format!("{name} is required")));
+    }
+    if host.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '@' | '?' | '#')) {
+        return Err(refuse(
+            FormField::Host,
+            "Enter only the host name, without a protocol, user or path",
+        ));
+    }
+    if host.starts_with('[') || !host.contains(':') {
+        return Ok(host.to_owned());
+    }
+    host.parse::<std::net::Ipv6Addr>()
+        .map(|_| format!("[{host}]"))
+        .map_err(|_| refuse(FormField::Host, UriError::InvalidHost.to_string()))
+}
+
+/// Builds the address the form describes, through the same parser and
+/// validation as a typed address. A port the scheme uses by default is left
+/// out. The address never holds a password.
+///
+/// # Errors
+///
+/// A missing host, share (smb) or user (Nextcloud), a host that is not a
+/// plain host name, or a port outside 1 to 65535.
+pub fn build_uri(form: &ServerForm) -> Result<ServerUri, FormError> {
+    let protocol = form.protocol;
+    let scheme = protocol.scheme();
+    let host = form_host(form)?;
+    let port = match form.port.trim() {
+        "" => None,
+        text => Some(parse_port(text).map_err(|error| refuse(FormField::Port, error.to_string()))?),
+    }
+    .filter(|port| protocol.has_port() && Some(*port) != scheme.default_port());
+    let guest = form.anonymous && protocol.anonymous_label().is_some();
+    let user = form.user.trim();
+    let domain = form.domain.trim();
+    // Like a typed `user:password@host`, a colon in the account is taken for
+    // a password and refused, so a password never ends up in the address.
+    if user.contains(':') || domain.contains(':') {
+        return Err(refuse(FormField::User, UriError::PasswordInUri.to_string()));
+    }
+    let user_info = match (guest, user) {
+        (true, _) | (false, "") => None,
+        (false, user) if protocol == Protocol::Smb && !domain.is_empty() => {
+            Some(format!("{};{}", encode(domain, false), encode(user, false)))
+        }
+        (false, user) => Some(encode(user, false)),
+    };
+    let folder = encode(form.path.trim().trim_matches('/'), true);
+    let path = match protocol {
+        Protocol::Nextcloud => {
+            if user.is_empty() {
+                return Err(refuse(
+                    FormField::User,
+                    "User is required: it is part of the Nextcloud path",
+                ));
+            }
+            format!("/remote.php/dav/files/{}/", encode(user, false))
+        }
+        Protocol::Smb => {
+            let share = form.share.trim().trim_matches('/');
+            if share.is_empty() {
+                return Err(refuse(FormField::Share, "Share is required"));
+            }
+            match folder.as_str() {
+                "" => format!("/{}", encode(share, false)),
+                folder => format!("/{}/{folder}", encode(share, false)),
+            }
+        }
+        _ => format!("/{folder}"),
+    };
+    let mut text = format!("{}://", scheme.as_str());
+    if let Some(info) = user_info {
+        text.push_str(&format!("{info}@"));
+    }
+    text.push_str(&host);
+    if let Some(port) = port {
+        text.push_str(&format!(":{port}"));
+    }
+    text.push_str(&path);
+    ServerUri::parse(&text).map_err(|error| {
+        let field = match error {
+            UriError::InvalidPort => FormField::Port,
+            _ => FormField::Host,
+        };
+        refuse(field, error.to_string())
+    })
+}
+
+/// The address line under the form: what [`build_uri`] would make, with the
+/// fields still empty named (`host`, `share`, `user`). A form that cannot
+/// become an address shows nothing; the port is left out when it is the only
+/// problem. Nothing here can hold a password.
+#[must_use]
+pub fn preview(form: &ServerForm) -> String {
+    let mut shown = form.clone();
+    let fill = |field: &mut String, name: &str| {
+        if field.trim().is_empty() {
+            name.clone_into(field);
+        }
+    };
+    fill(
+        &mut shown.host,
+        if form.protocol == Protocol::Nextcloud {
+            "server"
+        } else {
+            "host"
+        },
+    );
+    if form.protocol == Protocol::Smb {
+        fill(&mut shown.share, "share");
+    }
+    if form.protocol == Protocol::Nextcloud {
+        fill(&mut shown.user, "user");
+    }
+    if let Err(FormError {
+        field: FormField::Port,
+        ..
+    }) = build_uri(&shown)
+    {
+        shown.port.clear();
+    }
+    build_uri(&shown)
+        .map(|uri| uri.to_string())
+        .unwrap_or_default()
+}
+
+impl ServerForm {
+    /// The form that describes `uri`: how a recent or saved server fills it.
+    #[must_use]
+    pub fn from_uri(uri: &ServerUri) -> Self {
+        let user_raw = uri.user.as_deref().unwrap_or_default();
+        let nextcloud = uri.scheme == Scheme::Davs
+            && !user_raw.is_empty()
+            && uri.path == format!("/remote.php/dav/files/{user_raw}/");
+        let protocol = match uri.scheme {
+            Scheme::Sftp => Protocol::Sftp,
+            Scheme::Smb => Protocol::Smb,
+            Scheme::Ftp => Protocol::Ftp,
+            Scheme::Ftps => Protocol::Ftps,
+            Scheme::Dav => Protocol::Dav,
+            Scheme::Davs if nextcloud => Protocol::Nextcloud,
+            Scheme::Davs => Protocol::Davs,
+        };
+        let (domain, user) = match user_raw.split_once(';') {
+            Some((domain, user)) if uri.scheme == Scheme::Smb => (decode(domain), decode(user)),
+            _ => (String::new(), decode(user_raw)),
+        };
+        let below = uri.path.trim_start_matches('/');
+        let (share, folder) = if uri.scheme == Scheme::Smb {
+            let (share, folder) = below.split_once('/').unwrap_or((below, ""));
+            (decode(share), decode(folder))
+        } else {
+            (String::new(), decode(below))
+        };
+        Self {
+            protocol,
+            host: uri.host.clone(),
+            port: uri.port.map(|port| port.to_string()).unwrap_or_default(),
+            share,
+            path: if nextcloud { String::new() } else { folder },
+            domain,
+            user,
+            anonymous: protocol.anonymous_label().is_some() && uri.user.is_none(),
+        }
+    }
+}
+
+// --- the password gio asks for ------------------------------------------------
+
+/// What to do with a prompt of gio.
+#[derive(Debug)]
+pub enum PromptReply {
+    /// Answer with this password, without asking.
+    Use(SecretString),
+    /// Show the prompt to the person.
+    AskUser,
+}
+
+/// Decides which prompts get a password without asking: the dialog's typed
+/// password, else the stored one, goes to the first Password prompt of an
+/// attempt and only to that one. A second Password prompt (the password was
+/// wrong or expired) and every other prompt go to the person, so a wrong
+/// stored password is never tried in a loop.
+#[derive(Debug, Default)]
+pub struct PasswordPolicy {
+    first: Option<SecretString>,
+}
+
+impl PasswordPolicy {
+    /// An empty password counts as none.
+    #[must_use]
+    pub fn new(typed: Option<SecretString>, stored: Option<SecretString>) -> Self {
+        let usable = |secret: &SecretString| !secret.expose_secret().is_empty();
+        Self {
+            first: typed.filter(usable).or_else(|| stored.filter(usable)),
+        }
+    }
+
+    /// The reply to `prompt`; the password is handed out once.
+    pub fn reply(&mut self, prompt: &Prompt) -> PromptReply {
+        match prompt {
+            Prompt::Text {
+                kind: PromptKind::Password,
+                ..
+            } => self
+                .first
+                .take()
+                .map_or(PromptReply::AskUser, PromptReply::Use),
+            _ => PromptReply::AskUser,
+        }
+    }
 }
 
 // --- the gvfs mount of an address ---------------------------------------------
@@ -646,6 +1015,13 @@ impl Secret {
     #[must_use]
     pub fn from_string(text: String) -> Self {
         Self(text.into_bytes())
+    }
+
+    /// A copy of `secret` for gio's standard input; the copy is zeroed when
+    /// it drops.
+    #[must_use]
+    pub fn from_secret(secret: &SecretString) -> Self {
+        Self::new(secret.expose_secret())
     }
 
     fn has_line_break(&self) -> bool {

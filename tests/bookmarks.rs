@@ -12,9 +12,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use fileflux::core::bookmarks::{
-    Bookmark, add, add_observed, bookmarks_path, file_uri, merge, parse, read, remove, rename,
-    reorder,
+    Bookmark, add, add_network, add_observed, bookmarks_path, file_uri, merge, parse, read, remove,
+    rename, reorder,
 };
+use fileflux::core::network::ServerUri;
 
 /// A scratch directory removed when the test ends.
 struct Scratch(PathBuf);
@@ -604,4 +605,61 @@ fn reorder_that_changes_nothing_leaves_the_file_alone() {
         before,
         "nothing was written"
     );
+}
+
+// --- saving a server as a network bookmark -------------------------------------
+
+fn server(text: &str) -> ServerUri {
+    ServerUri::parse(text).expect("a valid test address")
+}
+
+#[test]
+fn a_server_is_appended_as_one_line_and_every_other_line_stays() {
+    let scratch = Scratch::new("add-network");
+    let before = b"# mine\nfile:///home/me/Music Music\nsmb://nas/media NAS\nx-special://odd\n";
+    let file = scratch.write(before);
+    let uri = server("sftp://bob@example.com/srv");
+    assert!(add_network(&file, &uri, Some("example.com/srv")).expect("added"));
+    let mut expected = before.to_vec();
+    expected.extend_from_slice(b"sftp://bob@example.com/srv example.com/srv\n");
+    assert_eq!(std::fs::read(&file).expect("reads"), expected);
+    let network = parse(&expected).network();
+    assert_eq!(network.len(), 2);
+    assert_eq!(network[1].uri, uri);
+    assert_eq!(network[1].title.as_deref(), Some("example.com/srv"));
+}
+
+#[test]
+fn a_saved_server_is_not_added_twice_and_nothing_is_written() {
+    let scratch = Scratch::new("add-network-twice");
+    let file = scratch.write(b"sftp://bob@example.com/srv Mine\n");
+    assert!(!add_network(&file, &server("sftp://bob@example.com/srv"), Some("x")).expect("ok"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"sftp://bob@example.com/srv Mine\n"
+    );
+}
+
+#[test]
+fn a_server_is_added_to_a_missing_file_and_after_an_unterminated_last_line() {
+    let scratch = Scratch::new("add-network-missing");
+    let file = scratch.file();
+    assert!(add_network(&file, &server("ftp://h/"), None).expect("created"));
+    assert_eq!(std::fs::read(&file).expect("reads"), b"ftp://h/\n");
+
+    let scratch = Scratch::new("add-network-unterminated");
+    let file = scratch.write(b"file:///a A");
+    assert!(add_network(&file, &server("ftp://h/"), None).expect("added"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"file:///a A\nftp://h/\n"
+    );
+}
+
+#[test]
+fn a_label_with_a_line_break_is_dropped_so_the_line_stays_one_line() {
+    let scratch = Scratch::new("add-network-label");
+    let file = scratch.write(b"");
+    assert!(add_network(&file, &server("ftp://h/"), Some("a\nfile:///etc x")).expect("added"));
+    assert_eq!(std::fs::read(&file).expect("reads"), b"ftp://h/\n");
 }
