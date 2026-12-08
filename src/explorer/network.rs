@@ -186,6 +186,19 @@ fn account_saved(bookmarks: &[NetworkBookmark], uri: &ServerUri) -> bool {
         .any(|bookmark| server_secret_key(&bookmark.uri) == key)
 }
 
+/// Whether removing the bookmark `removed` forgets its account's password:
+/// only when no other bookmark of `bookmarks` still uses that account. The
+/// removed bookmark itself is left out here, whether or not `bookmarks` still
+/// lists it.
+fn forgets_on_removal(bookmarks: &[NetworkBookmark], removed: &ServerUri) -> bool {
+    let others: Vec<NetworkBookmark> = bookmarks
+        .iter()
+        .filter(|bookmark| bookmark.uri != *removed)
+        .cloned()
+        .collect();
+    !account_saved(&others, removed)
+}
+
 /// What to save after `uri` mounted, given the bookmarks as they are.
 pub(crate) fn save_plan(
     remember: Remember,
@@ -1575,13 +1588,13 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The saved password goes with the last bookmark of its account.
+        let forget = forgets_on_removal(&self.network.bookmarks, &uri);
         self.network.bookmarks.retain(|known| known.uri != uri);
         cx.notify();
         let Some(file) = self.bookmarks.path().map(std::path::Path::to_path_buf) else {
             return;
         };
-        // The saved password goes with the last bookmark of its account.
-        let forget = !account_saved(&self.network.bookmarks, &uri);
         let cached = self.network.keyring.store();
         let write = cx.background_executor().spawn(async move {
             let written = bookmarks::remove_network(&file, &uri);
@@ -1874,6 +1887,25 @@ mod tests {
         assert!(account_saved(&bookmarks, &uri("sftp://bob@h/b")));
         assert!(!account_saved(&bookmarks, &uri("ftp://bob@h/a")));
         assert!(!account_saved(&[], &uri("sftp://bob@h/a")));
+    }
+
+    #[test]
+    fn removing_the_only_bookmark_of_an_account_forgets_its_password() {
+        let removed = uri("sftp://bob@h/a");
+        assert!(forgets_on_removal(&[saved("sftp://bob@h/a")], &removed));
+        assert!(forgets_on_removal(
+            &[saved("sftp://bob@h/a"), saved("ftp://bob@h/a")],
+            &removed
+        ));
+        assert!(forgets_on_removal(&[], &removed), "already pruned");
+    }
+
+    #[test]
+    fn removing_one_of_two_bookmarks_of_an_account_keeps_its_password() {
+        let removed = uri("sftp://bob@h/a");
+        let bookmarks = [saved("sftp://bob@h/a"), saved("sftp://bob@h/b")];
+        assert!(!forgets_on_removal(&bookmarks, &removed));
+        assert!(!forgets_on_removal(&bookmarks[1..], &removed));
     }
 
     #[test]
