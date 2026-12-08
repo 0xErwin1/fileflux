@@ -739,6 +739,24 @@ projection; footer 18/12 padding, 8 px gap — secondary `Cancel`, danger
 `Delete permanently…` (soft red fill + `--danger` text), then the primary `Move to
 Trash`. Escape, the scrim and Cancel keep the marks.
 
+### Connect to Server dialog — derived, `design/connect-server/02-two-pane-recent.html` (chosen; `01-stacked-form.html` and `03-address-first.html` are alternatives)
+
+Composed from documented components, with no value of its own. A Modal (width 760 in the
+two-pane artboard, 520 in the stacked and 640 in the address-first one) holds a form whose fields follow a
+protocol Select trigger. Its `Menu` lists the protocols, one 30 px row each with the
+scheme as a mono 11 hint and a check on the chosen one. Each field is a `Text field`
+(30 px, mono for host, port, share, folder and user) under a 12/500 `--foreground`
+**field label**, with 6 px between them. A field's error is a 12/500 `--danger` line
+under it, its caption a 12/400 `--muted` line. Fields sit in **form groups** (12 px
+apart) headed by a Section label (11 px `--muted`). `Anonymous` and `Remember password`
+are Checkboxes. The password field's trailing action is the 24×24 icon button (show or
+hide). The address preview is a read-only text field (mono 12.5 `--strong`) that never
+contains the password. The footer's left side is a **form status** line, 12/400 `--muted`
+(`--success` or `--danger` when it reports an outcome), then Cancel (secondary) and
+Connect (primary). The two-pane artboard adds a Sidebar-style list of recent servers
+(ListRow); the address-first artboard adds a row of **recent chips**, 24 px high
+secondary buttons with a mono 12 address.
+
 ### Menu (app usage) — `src/explorer/menu_tree.rs`
 
 Bolt's menu: `--raised`, cut 12, 1 px `--line-2`, 8 px vertical padding, 6 px row inset,
@@ -784,8 +802,8 @@ option cells). Everything else on a screen is a listed component.
 
 ## Artboard component names
 
-Every `data-component` value used by `design/refined-usage/01-08`, and the entry it
-instantiates. A name absent from this table does not belong in an artboard.
+Every `data-component` value used by `design/refined-usage/01-08` and
+`design/connect-server/01-03`, and the entry it instantiates. A name absent from this table does not belong in an artboard.
 
 | `data-component` | Entry in this file |
 |---|---|
@@ -811,9 +829,12 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `device-row` | Sidebar (app pattern): device row |
 | `fact-row` | Details panel: fact row / Grid (definition list) |
 | `favorites-empty` | Sidebar (app pattern): Favorites empty state |
+| `field-label` | Connect to Server dialog (app pattern): field label above a text field |
 | `finding-row` | Findings panel: finding row |
 | `findings-list` | Findings panel: Worth a look list |
 | `findings-panel` | Findings panel (app pattern) |
+| `form-group` | Connect to Server dialog (app pattern): group of fields under a section label |
+| `form-status` | Connect to Server dialog (app pattern): status line (footer and address status) |
 | `group-checkbox-mixed` | GroupCheckbox (derived): some folders of the group marked |
 | `group-checkbox-off` | GroupCheckbox (derived): unchecked |
 | `group-checkbox-on` | GroupCheckbox (derived): checked |
@@ -823,6 +844,8 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `kind-swatch` | Treemap (derived pattern): the 8 px swatch of the legend and the Selection block |
 | `list` | Explorer entries: grid and compact (app pattern) |
 | `list-row` | ListRow (component) / Explorer entries: compact row |
+| `menu` | Menu (component): protocol list popup |
+| `menu-item` | Menu (component): row |
 | `meter` | Findings panel: the marked block's `Progress` meter |
 | `modal` | Modal (component) |
 | `modal-body` | Modal (component): body |
@@ -836,6 +859,7 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `permission-grid` | Details panel: permissions matrix header |
 | `permission-row` | Details panel: permission class row |
 | `permissions-heading` | Details panel: permissions editor heading |
+| `recent-chips` | Connect to Server dialog (app pattern): recent servers as chips |
 | `review-row` | Review dialog (app pattern): marked-folder row |
 | `ring-chart` | Ranked list and Rings chart (app pattern) |
 | `ring-chart-panel` | Ranked list and Rings chart (app pattern): chart column |
@@ -853,6 +877,8 @@ instantiates. A name absent from this table does not belong in an artboard.
 | `table` | Table (details list) (app pattern) / Grid (component) |
 | `table-header` | Table (details list): header row |
 | `table-row` | Table (details list): row |
+| `text-field` | Text field and search field (component) |
+| `text-field-input` | Text field and search field (component): the editable value inside the field |
 | `toolbar` | Explorer toolbar (app pattern) |
 | `treemap` | Treemap (derived pattern) |
 | `treemap-column` | Treemap (derived pattern): map column |
