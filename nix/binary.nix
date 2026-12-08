@@ -31,7 +31,6 @@
   libxi,
   vulkan-loader,
   alsa-lib,
-  dbus,
   ffmpegthumbnailer,
   # Programs Fileflux runs as child processes, appended to PATH. The flake
   # passes its own `runtimeTools` so both packages ship the same list; the
@@ -114,7 +113,6 @@ stdenv.mkDerivation {
     libxi
     vulkan-loader
     alsa-lib
-    dbus
   ];
 
   dontBuild = true;

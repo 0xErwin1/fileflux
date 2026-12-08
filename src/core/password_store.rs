@@ -6,33 +6,18 @@
 //! `keyring` crate is synchronous and an unresponsive service would otherwise
 //! block the caller (the UI thread) forever.
 //!
+//! None of it may run on the UI thread: [`create_secret_store`] probes the
+//! keyring and every `get`, `set` and `delete` waits for it, each for up to
+//! 5 s, so a caller calls them from a background task.
+//!
 //! A password is a [`SecretString`] from end to end: it is never formatted,
 //! and logs and error messages name only the key.
 
 use std::fmt;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
 
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 
 use super::network::{Scheme, ServerUri};
-
-/// The service name every entry is stored under.
-const SERVICE_NAME: &str = "fileflux";
-
-/// The entry the availability probe reads; it is never written.
-const PROBE_KEY: &str = "__fileflux_probe__";
-
-/// How long one keyring call may take before it is abandoned. A healthy
-/// service answers in milliseconds; the bound exists for a locked keyring with
-/// no prompter or a stuck session bus.
-const OP_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long writes are refused after one timed out. Long enough to swallow a
-/// burst of clicks, short enough that saving again right after unlocking the
-/// keyring works.
-const WRITE_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// What a keyring call was doing, to word a locked keyring for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +34,10 @@ pub enum SecretError {
     Unavailable,
     /// The keyring is there but refused access, typically because it is locked.
     Locked(Access),
-    /// The keyring did not answer within the bound.
+    /// The keyring did not answer within the bound, or calls of that kind are
+    /// paused after one that did not. The outcome of a write is indeterminate:
+    /// the abandoned call may still complete later, so the password may or may
+    /// not have been saved or removed.
     Timeout,
     /// Any other failure the platform reported.
     Platform(String),
@@ -89,14 +77,20 @@ pub trait SecretStore: Send + Sync {
     ///
     /// # Errors
     ///
-    /// No keyring, or a locked, silent or failing one.
+    /// No keyring, or a locked, silent or failing one. After
+    /// [`SecretError::Timeout`] the write may still complete later, even after
+    /// a newer write to the same key; a caller that needs the final state
+    /// reads it back.
     fn set(&self, key: &str, secret: &SecretString) -> Result<(), SecretError>;
 
     /// Removes the password under `key`; a missing one is not an error.
     ///
     /// # Errors
     ///
-    /// A locked, silent or failing keyring.
+    /// [`SecretError::Unavailable`] without a keyring, so the caller never
+    /// believes a password is gone that is still stored; otherwise a locked,
+    /// silent or failing keyring. After [`SecretError::Timeout`] the removal
+    /// may still complete later.
     fn delete(&self, key: &str) -> Result<(), SecretError>;
 }
 
@@ -118,7 +112,7 @@ impl SecretStore for NoopSecretStore {
     }
 
     fn delete(&self, _key: &str) -> Result<(), SecretError> {
-        Ok(())
+        Err(SecretError::Unavailable)
     }
 }
 
@@ -156,233 +150,514 @@ pub fn server_secret_key(uri: &ServerUri) -> String {
     key
 }
 
-/// Runs `call` on a named thread and waits at most `timeout` for it. A call
-/// that does not answer is abandoned: the thread cannot be killed and ends on
-/// its own if the call ever returns.
-fn run_with_timeout<T, Call>(label: &str, timeout: Duration, call: Call) -> Result<T, SecretError>
-where
-    T: Send + 'static,
-    Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
-{
-    let (sender, receiver) = mpsc::channel();
+/// The keyring-backed store, over the pure-Rust zbus Secret Service client.
+/// Linux only, like the `keyring` dependency itself.
+#[cfg(target_os = "linux")]
+mod keyring_store {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::{Duration, Instant};
 
-    std::thread::Builder::new()
-        .name("fileflux-keyring".to_owned())
-        .spawn(move || {
-            // The caller may have given up already; the result then has
-            // nowhere to go, and the caller reported the timeout.
-            if sender.send(call()).is_err() {
-                log::debug!("A keyring call finished after its caller gave up");
-            }
-        })
-        .map_err(|error| SecretError::Platform(format!("could not start a worker: {error}")))?;
+    use secrecy::{ExposeSecret, SecretString};
 
-    match receiver.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(RecvTimeoutError::Timeout) => {
-            log::warn!("Keyring call '{label}' did not answer within {timeout:?}; giving up on it");
-            Err(SecretError::Timeout)
-        }
-        Err(RecvTimeoutError::Disconnected) => Err(SecretError::Platform(
-            "the keyring call ended without a result".to_owned(),
-        )),
-    }
-}
+    use super::{Access, SecretError, SecretStore};
 
-/// A keyring error as a [`SecretError`]. `BadEncoding` is worded here because
-/// its payload is the stored value, which must never reach a message.
-fn from_keyring(error: &keyring::Error, access: Access) -> SecretError {
-    match error {
-        keyring::Error::NoStorageAccess(_) => SecretError::Locked(access),
-        keyring::Error::BadEncoding(_) => {
-            SecretError::Platform("the stored password is not valid text".to_owned())
-        }
-        other => SecretError::Platform(other.to_string()),
-    }
-}
+    /// The service name every entry is stored under.
+    const SERVICE_NAME: &str = "fileflux";
 
-/// The store over the Secret Service (GNOME Keyring, KWallet).
-#[derive(Debug)]
-pub struct KeyringSecretStore {
-    available: bool,
-    op_timeout: Duration,
-    write_hold: Mutex<Option<Instant>>,
-}
+    /// The entry the availability probe reads; it is never written.
+    const PROBE_KEY: &str = "__fileflux_probe__";
 
-impl KeyringSecretStore {
-    /// Probes the keyring; see [`Self::probe`] for how the outcome is read.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::with_timeout(OP_TIMEOUT)
-    }
+    /// How long one keyring call may take before it is abandoned. A healthy
+    /// service answers in milliseconds; the bound exists for a locked keyring
+    /// with no prompter or a stuck session bus.
+    pub(super) const OP_TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// The store with an explicit bound on one keyring call.
-    #[must_use]
-    pub fn with_timeout(op_timeout: Duration) -> Self {
-        let mut store = Self {
-            available: false,
-            op_timeout,
-            write_hold: Mutex::new(None),
-        };
-        store.available = store.check_availability_with(Self::probe);
-        store
-    }
+    /// How long calls of a kind are refused after one of that kind timed out.
+    /// Long enough to swallow a burst of clicks or lookups, short enough that
+    /// trying again right after unlocking the keyring works.
+    const COOLDOWN: Duration = Duration::from_secs(5);
 
-    fn bounded<T, Call>(&self, label: &str, call: Call) -> Result<T, SecretError>
+    /// Runs `call` on a named thread and waits at most `timeout` for it. A call
+    /// that does not answer is abandoned: the thread cannot be killed and ends
+    /// on its own if the call ever returns.
+    pub(super) fn run_with_timeout<T, Call>(
+        label: &str,
+        timeout: Duration,
+        call: Call,
+    ) -> Result<T, SecretError>
     where
         T: Send + 'static,
         Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
     {
-        run_with_timeout(label, self.op_timeout, call)
-    }
+        let (sender, receiver) = mpsc::channel();
 
-    /// [`Self::bounded`] for calls that change the keyring. After one times
-    /// out, further writes wait out [`WRITE_COOLDOWN`]: each would cost the
-    /// caller another timeout and leave another abandoned worker behind. Reads
-    /// are not held, so passwords already stored stay readable.
-    fn bounded_write<T, Call>(&self, label: &str, call: Call) -> Result<T, SecretError>
-    where
-        T: Send + 'static,
-        Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
-    {
-        if self.write_is_on_hold() {
-            log::debug!("Skipping keyring write '{label}': a recent write timed out");
-            return Err(SecretError::Timeout);
-        }
-        let result = self.bounded(label, call);
-        let mut hold = self.lock_write_hold();
-        if matches!(result, Err(SecretError::Timeout)) {
-            *hold = Some(Instant::now() + WRITE_COOLDOWN);
-            log::warn!("The keyring did not answer '{label}'; writes pause for {WRITE_COOLDOWN:?}");
-        } else {
-            *hold = None;
-        }
-        result
-    }
+        std::thread::Builder::new()
+            .name("fileflux-keyring".to_owned())
+            .spawn(move || {
+                // The caller may have given up already; the result then has
+                // nowhere to go, and the caller reported the timeout.
+                if sender.send(call()).is_err() {
+                    log::debug!("A keyring call finished after its caller gave up");
+                }
+            })
+            .map_err(|error| SecretError::Platform(format!("could not start a worker: {error}")))?;
 
-    fn write_is_on_hold(&self) -> bool {
-        matches!(*self.lock_write_hold(), Some(deadline) if Instant::now() < deadline)
-    }
-
-    fn lock_write_hold(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
-        self.write_hold
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Runs `probe` under the bound and reads the outcome like DBFlux: a
-    /// reachable or locked keyring is available (a locked one reports its own
-    /// error per call instead of silently dropping passwords), and so is one
-    /// that does not answer in time. Only a probe that reports a failure
-    /// disables the store.
-    fn check_availability_with<Call>(&self, probe: Call) -> bool
-    where
-        Call: FnOnce() -> Result<bool, SecretError> + Send + 'static,
-    {
-        match self.bounded("availability probe", probe) {
-            Ok(available) => available,
-            Err(SecretError::Timeout) => {
+        match receiver.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
                 log::warn!(
-                    "The keyring did not answer the availability probe; treating it as present but locked"
+                    "Keyring call '{label}' did not answer within {timeout:?}; giving up on it"
                 );
-                true
+                Err(SecretError::Timeout)
             }
-            Err(error) => {
-                log::warn!("Keyring probe failed; saved passwords disabled: {error}");
-                false
-            }
+            Err(RecvTimeoutError::Disconnected) => Err(SecretError::Platform(
+                "the keyring call ended without a result".to_owned(),
+            )),
         }
     }
 
-    fn probe() -> Result<bool, SecretError> {
-        let entry = match keyring::Entry::new(SERVICE_NAME, PROBE_KEY) {
-            Ok(entry) => entry,
-            Err(error) => {
-                log::warn!("Keyring backend not constructible; saved passwords disabled: {error}");
-                return Ok(false);
+    /// A keyring error as a [`SecretError`]. `BadEncoding` is worded here
+    /// because its payload is the stored value, which must never reach a
+    /// message.
+    pub(super) fn from_keyring(error: &keyring::Error, access: Access) -> SecretError {
+        match error {
+            keyring::Error::NoStorageAccess(_) => SecretError::Locked(access),
+            keyring::Error::BadEncoding(_) => {
+                SecretError::Platform("the stored password is not valid text".to_owned())
             }
-        };
-        Ok(match entry.get_password() {
-            Ok(_) | Err(keyring::Error::NoEntry) => true,
-            Err(keyring::Error::NoStorageAccess(error)) => {
-                log::warn!("Keyring present but locked or access-denied: {error}");
-                true
+            other => SecretError::Platform(other.to_string()),
+        }
+    }
+
+    /// The moment until which calls of one kind are refused. Only the caller
+    /// of a call touches it, never the abandoned worker, so a late finish of a
+    /// timed-out call cannot lift it.
+    #[derive(Debug, Default)]
+    pub(super) struct Hold(Mutex<Option<Instant>>);
+
+    impl Hold {
+        fn lock(&self) -> MutexGuard<'_, Option<Instant>> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        pub(super) fn is_active(&self) -> bool {
+            matches!(*self.lock(), Some(deadline) if Instant::now() < deadline)
+        }
+
+        fn engage(&self) {
+            *self.lock() = Some(Instant::now() + COOLDOWN);
+        }
+
+        fn release(&self) {
+            *self.lock() = None;
+        }
+
+        #[cfg(test)]
+        pub(super) fn engage_until(&self, deadline: Instant) {
+            *self.lock() = Some(deadline);
+        }
+    }
+
+    /// The store over the Secret Service (GNOME Keyring, KWallet).
+    #[derive(Debug)]
+    pub struct KeyringSecretStore {
+        pub(super) available: bool,
+        pub(super) op_timeout: Duration,
+        pub(super) read_hold: Hold,
+        pub(super) write_hold: Hold,
+    }
+
+    impl KeyringSecretStore {
+        /// Probes the keyring; see [`Self::probe`] for how the outcome is
+        /// read. The probe can take up to the call bound (5 s), so this must
+        /// not run on the UI thread.
+        #[must_use]
+        pub fn new() -> Self {
+            Self::with_timeout(OP_TIMEOUT)
+        }
+
+        /// The store with an explicit bound on one keyring call.
+        #[must_use]
+        pub fn with_timeout(op_timeout: Duration) -> Self {
+            let mut store = Self {
+                available: false,
+                op_timeout,
+                read_hold: Hold::default(),
+                write_hold: Hold::default(),
+            };
+            store.available = store.check_availability_with(Self::probe);
+            store
+        }
+
+        pub(super) fn bounded<T, Call>(&self, label: &str, call: Call) -> Result<T, SecretError>
+        where
+            T: Send + 'static,
+            Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
+        {
+            run_with_timeout(label, self.op_timeout, call)
+        }
+
+        /// [`Self::bounded`] with a hold: after a call of this kind timed out,
+        /// further ones wait out the cooldown and answer `Timeout` at once,
+        /// because each would cost the caller another timeout and leave
+        /// another abandoned worker behind.
+        fn bounded_held<T, Call>(
+            &self,
+            hold: &Hold,
+            label: &str,
+            call: Call,
+        ) -> Result<T, SecretError>
+        where
+            T: Send + 'static,
+            Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
+        {
+            if hold.is_active() {
+                log::debug!("Skipping keyring call '{label}': a recent one timed out");
+                return Err(SecretError::Timeout);
             }
-            Err(error) => {
-                log::warn!("Keyring unavailable; saved passwords disabled: {error}");
-                false
+            let result = self.bounded(label, call);
+            if matches!(result, Err(SecretError::Timeout)) {
+                hold.engage();
+                log::warn!(
+                    "The keyring did not answer '{label}'; such calls pause for {COOLDOWN:?}"
+                );
+            } else {
+                hold.release();
             }
-        })
+            result
+        }
+
+        /// A bounded read. Reads and writes are held separately: a stuck
+        /// write does not stop reads of passwords already stored.
+        pub(super) fn bounded_read<T, Call>(
+            &self,
+            label: &str,
+            call: Call,
+        ) -> Result<T, SecretError>
+        where
+            T: Send + 'static,
+            Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
+        {
+            self.bounded_held(&self.read_hold, label, call)
+        }
+
+        /// A bounded call that changes the keyring.
+        pub(super) fn bounded_write<T, Call>(
+            &self,
+            label: &str,
+            call: Call,
+        ) -> Result<T, SecretError>
+        where
+            T: Send + 'static,
+            Call: FnOnce() -> Result<T, SecretError> + Send + 'static,
+        {
+            self.bounded_held(&self.write_hold, label, call)
+        }
+
+        /// Runs `probe` under the bound and reads the outcome like DBFlux: a
+        /// reachable or locked keyring is available (a locked one reports its
+        /// own error per call instead of silently dropping passwords), and so
+        /// is one that does not answer in time. Only a probe that reports a
+        /// failure disables the store.
+        pub(super) fn check_availability_with<Call>(&self, probe: Call) -> bool
+        where
+            Call: FnOnce() -> Result<bool, SecretError> + Send + 'static,
+        {
+            match self.bounded("availability probe", probe) {
+                Ok(available) => available,
+                Err(SecretError::Timeout) => {
+                    log::warn!(
+                        "The keyring did not answer the availability probe; treating it as present but locked"
+                    );
+                    true
+                }
+                Err(error) => {
+                    log::warn!("Keyring probe failed; saved passwords disabled: {error}");
+                    false
+                }
+            }
+        }
+
+        fn probe() -> Result<bool, SecretError> {
+            let entry = match keyring::Entry::new(SERVICE_NAME, PROBE_KEY) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    log::warn!(
+                        "Keyring backend not constructible; saved passwords disabled: {error}"
+                    );
+                    return Ok(false);
+                }
+            };
+            Ok(match entry.get_password() {
+                Ok(_) | Err(keyring::Error::NoEntry) => true,
+                Err(keyring::Error::NoStorageAccess(error)) => {
+                    log::warn!("Keyring present but locked or access-denied: {error}");
+                    true
+                }
+                Err(error) => {
+                    log::warn!("Keyring unavailable; saved passwords disabled: {error}");
+                    false
+                }
+            })
+        }
+    }
+
+    impl Default for KeyringSecretStore {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl SecretStore for KeyringSecretStore {
+        fn is_available(&self) -> bool {
+            self.available
+        }
+
+        fn get(&self, key: &str) -> Result<Option<SecretString>, SecretError> {
+            if !self.available {
+                return Ok(None);
+            }
+            let owned = key.to_owned();
+            self.bounded_read(&format!("get {key}"), move || {
+                let entry = keyring::Entry::new(SERVICE_NAME, &owned)
+                    .map_err(|error| from_keyring(&error, Access::Read))?;
+                match entry.get_password() {
+                    Ok(password) => Ok(Some(SecretString::from(password))),
+                    Err(keyring::Error::NoEntry) => Ok(None),
+                    Err(error) => Err(from_keyring(&error, Access::Read)),
+                }
+            })
+        }
+
+        fn set(&self, key: &str, secret: &SecretString) -> Result<(), SecretError> {
+            if !self.available {
+                return Err(SecretError::Unavailable);
+            }
+            let owned = key.to_owned();
+            let secret = secret.clone();
+            self.bounded_write(&format!("set {key}"), move || {
+                let entry = keyring::Entry::new(SERVICE_NAME, &owned)
+                    .map_err(|error| from_keyring(&error, Access::Write))?;
+                entry
+                    .set_password(secret.expose_secret())
+                    .map_err(|error| from_keyring(&error, Access::Write))
+            })
+        }
+
+        fn delete(&self, key: &str) -> Result<(), SecretError> {
+            if !self.available {
+                return Err(SecretError::Unavailable);
+            }
+            let owned = key.to_owned();
+            self.bounded_write(&format!("delete {key}"), move || {
+                let entry = keyring::Entry::new(SERVICE_NAME, &owned)
+                    .map_err(|error| from_keyring(&error, Access::Write))?;
+                match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                    Err(error) => Err(from_keyring(&error, Access::Write)),
+                }
+            })
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::expect_used, clippy::panic)]
+    mod tests {
+        use super::*;
+
+        fn silent_store() -> KeyringSecretStore {
+            KeyringSecretStore {
+                available: true,
+                op_timeout: Duration::from_millis(50),
+                read_hold: Hold::default(),
+                write_hold: Hold::default(),
+            }
+        }
+
+        fn hung_call() -> Result<(), SecretError> {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(())
+        }
+
+        #[test]
+        fn an_unavailable_keyring_store_refuses_to_delete() {
+            let mut store = silent_store();
+            store.available = false;
+            assert_eq!(store.delete("k"), Err(SecretError::Unavailable));
+        }
+
+        #[test]
+        fn bad_encoding_never_reaches_the_message() {
+            let error = keyring::Error::BadEncoding(b"hunter2-stored-bytes".to_vec());
+            let mapped = from_keyring(&error, Access::Read);
+            assert_eq!(
+                mapped,
+                SecretError::Platform("the stored password is not valid text".to_owned())
+            );
+            assert!(!mapped.to_string().contains("hunter2"));
+            assert!(!format!("{mapped:?}").contains("hunter2"));
+        }
+
+        #[test]
+        fn locked_keyring_maps_to_locked() {
+            let denied = || keyring::Error::NoStorageAccess("denied".into());
+            assert_eq!(
+                from_keyring(&denied(), Access::Read),
+                SecretError::Locked(Access::Read)
+            );
+            assert_eq!(
+                from_keyring(&denied(), Access::Write),
+                SecretError::Locked(Access::Write)
+            );
+        }
+
+        #[test]
+        fn a_call_that_answers_returns_its_result() {
+            let store = silent_store();
+            assert_eq!(store.bounded("get", || Ok(7_u32)), Ok(7));
+            assert_eq!(
+                store.bounded("get", || Err::<u32, _>(SecretError::Locked(Access::Read))),
+                Err(SecretError::Locked(Access::Read))
+            );
+        }
+
+        #[test]
+        fn a_hung_call_times_out_without_hanging_the_caller() {
+            let store = silent_store();
+            let started = Instant::now();
+            let result = store.bounded("get", hung_call);
+            assert_eq!(result, Err(SecretError::Timeout));
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+
+        #[test]
+        fn a_timed_out_write_holds_later_writes_back() {
+            let store = silent_store();
+            assert_eq!(
+                store.bounded_write("set", hung_call),
+                Err(SecretError::Timeout)
+            );
+            assert!(store.write_hold.is_active());
+
+            let started = Instant::now();
+            let second: Result<(), SecretError> =
+                store.bounded_write("set", || panic!("a silent service must not be asked again"));
+            assert_eq!(second, Err(SecretError::Timeout));
+            assert!(started.elapsed() < Duration::from_millis(20));
+        }
+
+        #[test]
+        fn a_timed_out_read_holds_later_reads_back() {
+            let store = silent_store();
+            assert_eq!(
+                store.bounded_read("get", hung_call),
+                Err(SecretError::Timeout)
+            );
+            assert!(store.read_hold.is_active());
+
+            let started = Instant::now();
+            let second: Result<(), SecretError> =
+                store.bounded_read("get", || panic!("a silent service must not be asked again"));
+            assert_eq!(second, Err(SecretError::Timeout));
+            assert!(started.elapsed() < Duration::from_millis(20));
+        }
+
+        #[test]
+        fn writes_resume_after_the_cooldown() {
+            let store = silent_store();
+            assert_eq!(
+                store.bounded_write("set", hung_call),
+                Err(SecretError::Timeout)
+            );
+            store
+                .write_hold
+                .engage_until(Instant::now() - Duration::from_millis(1));
+            assert_eq!(store.bounded_write("set", || Ok(())), Ok(()));
+            assert!(!store.write_hold.is_active());
+        }
+
+        #[test]
+        fn reads_resume_after_the_cooldown() {
+            let store = silent_store();
+            assert_eq!(
+                store.bounded_read("get", hung_call),
+                Err(SecretError::Timeout)
+            );
+            store
+                .read_hold
+                .engage_until(Instant::now() - Duration::from_millis(1));
+            assert_eq!(store.bounded_read("get", || Ok(())), Ok(()));
+            assert!(!store.read_hold.is_active());
+        }
+
+        #[test]
+        fn reads_and_writes_are_held_separately() {
+            let store = silent_store();
+            assert_eq!(
+                store.bounded_write("set", hung_call),
+                Err(SecretError::Timeout)
+            );
+            assert_eq!(store.bounded_read("get", || Ok(1_u8)), Ok(1));
+
+            let other = silent_store();
+            assert_eq!(
+                other.bounded_read("get", hung_call),
+                Err(SecretError::Timeout)
+            );
+            assert_eq!(other.bounded_write("set", || Ok(2_u8)), Ok(2));
+        }
+
+        #[test]
+        fn a_late_abandoned_write_does_not_lift_the_hold() {
+            let store = silent_store();
+            assert_eq!(
+                store.bounded_write("set", || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    Ok(())
+                }),
+                Err(SecretError::Timeout)
+            );
+            std::thread::sleep(Duration::from_millis(250));
+            assert!(
+                store.write_hold.is_active(),
+                "the late write finished, the hold stays"
+            );
+        }
+
+        #[test]
+        fn a_silent_probe_keeps_the_store_available_and_a_failed_one_disables_it() {
+            let store = silent_store();
+            assert!(store.check_availability_with(|| {
+                std::thread::sleep(Duration::from_secs(30));
+                Ok(false)
+            }));
+            assert!(
+                !store.check_availability_with(|| Err(SecretError::Platform("none".to_owned())))
+            );
+            assert!(store.check_availability_with(|| Ok(true)));
+            assert!(!store.check_availability_with(|| Ok(false)));
+        }
     }
 }
 
-impl Default for KeyringSecretStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SecretStore for KeyringSecretStore {
-    fn is_available(&self) -> bool {
-        self.available
-    }
-
-    fn get(&self, key: &str) -> Result<Option<SecretString>, SecretError> {
-        if !self.available {
-            return Ok(None);
-        }
-        let owned = key.to_owned();
-        self.bounded(&format!("get {key}"), move || {
-            let entry = keyring::Entry::new(SERVICE_NAME, &owned)
-                .map_err(|error| from_keyring(&error, Access::Read))?;
-            match entry.get_password() {
-                Ok(password) => Ok(Some(SecretString::from(password))),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(error) => Err(from_keyring(&error, Access::Read)),
-            }
-        })
-    }
-
-    fn set(&self, key: &str, secret: &SecretString) -> Result<(), SecretError> {
-        if !self.available {
-            return Err(SecretError::Unavailable);
-        }
-        let owned = key.to_owned();
-        let secret = secret.clone();
-        self.bounded_write(&format!("set {key}"), move || {
-            let entry = keyring::Entry::new(SERVICE_NAME, &owned)
-                .map_err(|error| from_keyring(&error, Access::Write))?;
-            entry
-                .set_password(secret.expose_secret())
-                .map_err(|error| from_keyring(&error, Access::Write))
-        })
-    }
-
-    fn delete(&self, key: &str) -> Result<(), SecretError> {
-        if !self.available {
-            return Ok(());
-        }
-        let owned = key.to_owned();
-        self.bounded_write(&format!("delete {key}"), move || {
-            let entry = keyring::Entry::new(SERVICE_NAME, &owned)
-                .map_err(|error| from_keyring(&error, Access::Write))?;
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(error) => Err(from_keyring(&error, Access::Write)),
-            }
-        })
-    }
-}
+#[cfg(target_os = "linux")]
+pub use keyring_store::KeyringSecretStore;
 
 /// The keyring store when the platform has one, else [`NoopSecretStore`].
+/// Only Linux has a keyring store; elsewhere this is always the no-op store.
+/// On Linux it probes the keyring, which can take up to 5 s: call it off the
+/// UI thread.
 #[must_use]
 pub fn create_secret_store() -> Box<dyn SecretStore> {
-    let store = KeyringSecretStore::new();
-    if store.is_available() {
-        Box::new(store)
-    } else {
-        Box::new(NoopSecretStore)
+    #[cfg(target_os = "linux")]
+    {
+        let store = KeyringSecretStore::new();
+        if store.is_available() {
+            return Box::new(store);
+        }
     }
+    Box::new(NoopSecretStore)
 }
 
 #[cfg(test)]
@@ -463,6 +738,9 @@ mod fake {
         }
 
         fn delete(&self, key: &str) -> Result<(), SecretError> {
+            if !self.is_available() {
+                return Err(SecretError::Unavailable);
+            }
             let mut entries = self.entries.lock().map_err(|_| SecretError::Timeout)?;
             entries.remove(key);
             Ok(())
@@ -473,6 +751,8 @@ mod fake {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    use secrecy::ExposeSecret;
+
     use super::*;
 
     fn key(address: &str) -> String {
@@ -481,19 +761,6 @@ mod tests {
 
     fn password(text: &str) -> SecretString {
         SecretString::from(text.to_owned())
-    }
-
-    fn silent_store() -> KeyringSecretStore {
-        KeyringSecretStore {
-            available: true,
-            op_timeout: Duration::from_millis(50),
-            write_hold: Mutex::new(None),
-        }
-    }
-
-    fn hung_call() -> Result<(), SecretError> {
-        std::thread::sleep(Duration::from_secs(30));
-        Ok(())
     }
 
     #[test]
@@ -552,8 +819,26 @@ mod tests {
             store.set("k", &password("pw")),
             Err(SecretError::Unavailable)
         );
-        assert_eq!(store.delete("k"), Ok(()));
+        assert_eq!(
+            store.delete("k"),
+            Err(SecretError::Unavailable),
+            "a password that cannot be removed must not look removed"
+        );
         assert!(matches!(store.get("k"), Ok(None)));
+    }
+
+    #[test]
+    fn key_edges() {
+        assert_eq!(key("dav://h:80"), "fileflux:server:dav://h");
+        assert_eq!(key("dav://h"), key("dav://h:80"));
+        assert_eq!(key("davs://h:8443"), "fileflux:server:davs://h:8443");
+        assert_eq!(key("smb://nas/"), "fileflux:server:smb://nas");
+        assert_eq!(
+            key("smb://nas/media/a/b"),
+            "fileflux:server:smb://nas/media"
+        );
+        assert_eq!(key("ftps://h:21"), "fileflux:server:ftps://h");
+        assert_ne!(key("smb://nas:445"), key("smb://nas"));
     }
 
     #[test]
@@ -621,74 +906,5 @@ mod tests {
     #[test]
     fn a_password_is_not_shown_by_debug() {
         assert!(!format!("{:?}", password("hunter2")).contains("hunter2"));
-    }
-
-    #[test]
-    fn a_call_that_answers_returns_its_result() {
-        let store = silent_store();
-        assert_eq!(store.bounded("get", || Ok(7_u32)), Ok(7));
-        assert_eq!(
-            store.bounded("get", || Err::<u32, _>(SecretError::Locked(Access::Read))),
-            Err(SecretError::Locked(Access::Read))
-        );
-    }
-
-    #[test]
-    fn a_hung_call_times_out_without_hanging_the_caller() {
-        let store = silent_store();
-        let started = Instant::now();
-        let result = store.bounded("get", hung_call);
-        assert_eq!(result, Err(SecretError::Timeout));
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_timed_out_write_holds_later_writes_back() {
-        let store = silent_store();
-        assert_eq!(
-            store.bounded_write("set", hung_call),
-            Err(SecretError::Timeout)
-        );
-        assert!(store.write_is_on_hold());
-
-        let started = Instant::now();
-        let second: Result<(), SecretError> =
-            store.bounded_write("set", || panic!("a silent service must not be asked again"));
-        assert_eq!(second, Err(SecretError::Timeout));
-        assert!(started.elapsed() < Duration::from_millis(20));
-    }
-
-    #[test]
-    fn writes_resume_after_the_cooldown() {
-        let store = silent_store();
-        assert_eq!(
-            store.bounded_write("set", hung_call),
-            Err(SecretError::Timeout)
-        );
-        *store.write_hold.lock().expect("lock") = Some(Instant::now() - Duration::from_millis(1));
-        assert_eq!(store.bounded_write("set", || Ok(())), Ok(()));
-        assert!(!store.write_is_on_hold());
-    }
-
-    #[test]
-    fn reads_are_still_attempted_while_writes_are_held() {
-        let store = silent_store();
-        assert_eq!(
-            store.bounded_write("set", hung_call),
-            Err(SecretError::Timeout)
-        );
-        assert_eq!(store.bounded("get", || Ok(1_u8)), Ok(1));
-    }
-
-    #[test]
-    fn a_silent_probe_keeps_the_store_available_and_a_failed_one_disables_it() {
-        let store = silent_store();
-        assert!(store.check_availability_with(|| {
-            std::thread::sleep(Duration::from_secs(30));
-            Ok(false)
-        }));
-        assert!(!store.check_availability_with(|| Err(SecretError::Platform("none".to_owned()))));
-        assert!(store.check_availability_with(|| Ok(true)));
-        assert!(!store.check_availability_with(|| Ok(false)));
     }
 }
