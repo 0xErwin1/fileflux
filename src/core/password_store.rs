@@ -195,6 +195,28 @@ pub fn forget_password(store: &dyn SecretStore, uri: &ServerUri) -> Result<(), S
     }
 }
 
+/// The keyring half of saving a server: saves `set` when there is one, then
+/// forgets the account's password when `forget` is set. Blocking: run it off
+/// the UI thread. Forgetting without a keyring is not a failure.
+///
+/// # Errors
+///
+/// The step that failed and why; a failed save skips the forget.
+pub fn apply_to_keyring(
+    store: &dyn SecretStore,
+    uri: &ServerUri,
+    set: Option<&SecretString>,
+    forget: bool,
+) -> Result<(), (Action, SecretError)> {
+    if let Some(password) = set {
+        remember_password(store, uri, password).map_err(|error| (Action::Save, error))?;
+    }
+    if forget {
+        forget_password(store, uri).map_err(|error| (Action::Forget, error))?;
+    }
+    Ok(())
+}
+
 /// The notice for a failed keyring call. A timeout is indeterminate (the call
 /// may still complete later), so it says so instead of claiming nothing
 /// changed. Never holds a password.
@@ -1038,6 +1060,29 @@ mod tests {
         assert_eq!(
             remember_password(&NoopSecretStore, &uri, &password("pw")),
             Err(SecretError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn saving_and_forgetting_apply_in_order_and_report_the_step_that_failed() {
+        let uri = ServerUri::parse("sftp://bob@example.com/srv").expect("valid");
+        let store = FakeSecretStore::new();
+        assert_eq!(
+            apply_to_keyring(&store, &uri, Some(&password("pw")), false),
+            Ok(())
+        );
+        assert!(matches!(stored_password(&store, &uri), Ok(Some(s)) if s.expose_secret() == "pw"));
+        assert_eq!(apply_to_keyring(&store, &uri, None, true), Ok(()));
+        assert_eq!(store.len(), 0);
+        assert_eq!(apply_to_keyring(&NoopSecretStore, &uri, None, true), Ok(()));
+        assert_eq!(
+            apply_to_keyring(&NoopSecretStore, &uri, Some(&password("pw")), false),
+            Err((Action::Save, SecretError::Unavailable))
+        );
+        store.set_fail_set(true);
+        assert_eq!(
+            apply_to_keyring(&store, &uri, Some(&password("pw")), true),
+            Err((Action::Save, SecretError::Locked(Access::Write)))
         );
     }
 

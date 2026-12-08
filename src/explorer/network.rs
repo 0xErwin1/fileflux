@@ -9,8 +9,16 @@
 //!
 //! The password: it lives in the dialog's masked field until Enter or
 //! Continue, moves from there to gio (a [`Secret`], zeroed when dropped) and
-//! the field is emptied at once. It is never logged, saved, shown in a
-//! notice or put in argv or the environment. Only one attempt runs at a time.
+//! the field is emptied at once. It is never logged, shown in a notice or put
+//! in argv or the environment. Only one attempt runs at a time.
+//!
+//! Saved passwords live in the OS keyring (see
+//! [`fileflux::core::password_store`]), only for a server saved as a network
+//! bookmark. Every keyring call, the probe included, runs on a background
+//! thread, never on the UI thread. A saved or typed password answers gio's
+//! first Password prompt of an attempt, once ([`PasswordPolicy`]); when gio
+//! asks again, the person is asked. Only after the mount succeeds and
+//! Remember password was chosen are the server and the password saved.
 //!
 //! Unlocking an encrypted volume ("Unlock and mount" on a Locked device) is
 //! the same attempt with another goal: `gio mount -d <device>` asks for the
@@ -21,6 +29,7 @@
 //! the person can try again.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -31,11 +40,16 @@ use fileflux::core::devices::{
     UnlockTarget, devices, is_unlocked, list_blocks, unlock_target, wait_for_unlocked_mount,
 };
 use fileflux::core::network::{
-    Answer, MountEvent, MountOutcome, MountSession, Prompt, Secret, ServerUri, mount_target,
-    mounted_name, spawn_mount, spawn_unlock, wait_for_mount,
+    Answer, MountEvent, MountOutcome, MountSession, PasswordPolicy, Prompt, PromptReply, Secret,
+    ServerUri, mount_target, mounted_name, spawn_mount, spawn_unlock, wait_for_mount,
+};
+use fileflux::core::password_store::{
+    Action, SecretStore, apply_to_keyring, create_secret_store, failure_notice, forget_password,
+    server_secret_key, stored_password,
 };
 use fileflux::core::places::{Volume, gvfs_root_from_env};
 use gpui::{AppContext as _, Context, Entity, Pixels, Point, Window};
+use secrecy::SecretString;
 
 use super::actions::MenuOn;
 use super::devices::MISSING_GIO_UNLOCK;
@@ -83,11 +97,106 @@ enum Goal {
     Unlock(UnlockTarget),
 }
 
+/// What Remember password asks for once a connect succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Remember {
+    /// Not asked (a click on a saved server, an unlock): nothing is saved or
+    /// removed.
+    Unchanged,
+    /// Save the server as a bookmark and the password in the keyring.
+    Yes,
+    /// Forget the saved password of this server, when there is one.
+    No,
+}
+
+/// What follows a successful mount.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SavePlan {
+    pub(crate) add_bookmark: bool,
+    pub(crate) set_password: bool,
+    pub(crate) forget_password: bool,
+}
+
+/// Whether a bookmark of `bookmarks` is for the account `uri` names: the
+/// accounts that share one keyring entry.
+fn account_saved(bookmarks: &[NetworkBookmark], uri: &ServerUri) -> bool {
+    let key = server_secret_key(uri);
+    bookmarks
+        .iter()
+        .any(|bookmark| server_secret_key(&bookmark.uri) == key)
+}
+
+/// What to save after `uri` mounted, given the bookmarks as they are.
+pub(crate) fn save_plan(
+    remember: Remember,
+    bookmarks: &[NetworkBookmark],
+    uri: &ServerUri,
+    has_password: bool,
+) -> SavePlan {
+    let (yes, no) = (remember == Remember::Yes, remember == Remember::No);
+    SavePlan {
+        add_bookmark: yes && !bookmarks.iter().any(|bookmark| bookmark.uri == *uri),
+        set_password: yes && has_password,
+        forget_password: no && account_saved(bookmarks, uri),
+    }
+}
+
+/// The keyring of the window: probed once, off the UI thread.
+#[derive(Default)]
+pub(crate) enum Keyring {
+    #[default]
+    Unprobed,
+    Probing,
+    Ready(Arc<dyn SecretStore>),
+}
+
+impl std::fmt::Debug for Keyring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unprobed => "Keyring::Unprobed",
+            Self::Probing => "Keyring::Probing",
+            Self::Ready(_) => "Keyring::Ready",
+        })
+    }
+}
+
+impl Keyring {
+    fn store(&self) -> Option<Arc<dyn SecretStore>> {
+        match self {
+            Self::Ready(store) => Some(Arc::clone(store)),
+            _ => None,
+        }
+    }
+}
+
+/// The store a background job uses: the probed one, or a probe of its own
+/// (the job is off the UI thread, so the probe may take its time).
+fn job_store(cached: Option<Arc<dyn SecretStore>>) -> Arc<dyn SecretStore> {
+    cached.unwrap_or_else(|| Arc::from(create_secret_store()))
+}
+
+/// A connect to start: the server, how it opens and what the form said
+/// about the password.
+pub(crate) struct ConnectRequest {
+    pub(crate) uri: ServerUri,
+    pub(crate) title: Option<String>,
+    pub(crate) shown: Shown,
+    /// The password typed in the form, if any.
+    pub(crate) typed: Option<SecretString>,
+    pub(crate) remember: Remember,
+}
+
 /// The attempt in progress: its goal, its label and the running gio.
 #[derive(Debug)]
 struct Attempt {
     goal: Goal,
     label: String,
+    /// Which prompt gets a password without asking.
+    policy: PasswordPolicy,
+    remember: Remember,
+    /// The password to save when the mount succeeds and `remember` is
+    /// [`Remember::Yes`]: the typed one, or the one the person gave gio.
+    to_save: Option<SecretString>,
     /// Where the mounted folder opens once the attempt succeeds: a new
     /// background tab when the command came from a Shift+right-click menu.
     shown: Shown,
@@ -120,13 +229,20 @@ pub(crate) struct NetworkHub {
     /// The servers of this session, newest first (addresses, never
     /// passwords); not saved.
     pub(crate) recent: Vec<String>,
+    pub(crate) keyring: Keyring,
     attempt: Option<Attempt>,
+    /// A connect waiting for the saved password to be read: its id and label.
+    pending: Option<(u64, String)>,
+    next_pending: u64,
 }
 
 impl NetworkHub {
     /// The label of the server being connected to.
     pub(crate) fn connecting(&self) -> Option<&str> {
-        self.attempt.as_ref().map(|attempt| attempt.label.as_str())
+        self.attempt
+            .as_ref()
+            .map(|attempt| attempt.label.as_str())
+            .or(self.pending.as_ref().map(|(_, label)| label.as_str()))
     }
 
     /// Whether the attempt in progress unlocks an encrypted volume.
@@ -139,7 +255,10 @@ impl NetworkHub {
     /// What the sidebar's cancel row says: "Connecting to X…" or
     /// "Unlocking X…".
     pub(crate) fn status(&self) -> Option<String> {
-        let attempt = self.attempt.as_ref()?;
+        let Some(attempt) = self.attempt.as_ref() else {
+            let (_, label) = self.pending.as_ref()?;
+            return Some(format!("Connecting to {label}\u{2026}"));
+        };
         Some(match attempt.goal {
             Goal::Connect(_) => format!("Connecting to {}\u{2026}", attempt.label),
             Goal::Unlock(_) => format!("Unlocking {}\u{2026}", attempt.label),
@@ -254,6 +373,7 @@ impl Explorer {
             let text = format!("Already connecting to {label}");
             return self.say(Severity::Info, text, window, cx);
         }
+        self.probe_keyring(window, cx);
         let input = self.network_input(
             |action, input| matches!(action, DialogAction::Connect(state) if state.input == *input),
             |input, window, cx| input.set_placeholder("sftp://user@host/path", window, cx),
@@ -347,28 +467,118 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(gio) = self.gio() else {
-            return self.say(Severity::Info, MISSING_GIO, window, cx);
+        let request = ConnectRequest {
+            uri: uri.clone(),
+            title: title.map(str::to_owned),
+            shown,
+            typed: None,
+            remember: Remember::Unchanged,
         };
+        self.connect_request(request, window, cx);
+    }
+
+    /// Starts a connect. A saved server's password is read from the keyring
+    /// first, off the UI thread; the mount starts when it is read.
+    pub(crate) fn connect_request(
+        &mut self,
+        request: ConnectRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.gio().is_none() {
+            return self.say(Severity::Info, MISSING_GIO, window, cx);
+        }
         if let Some(label) = self.network.connecting() {
             let text = format!("Already connecting to {label}");
             return self.say(Severity::Info, text, window, cx);
         }
-        remember(&mut self.network.recent, uri);
+        let uri = request.uri.clone();
+        remember(&mut self.network.recent, &uri);
         if let Some(path) = self
             .places
             .as_ref()
-            .and_then(|places| mounted_path(&places.volumes, gvfs_root_from_env().as_deref(), uri))
+            .and_then(|places| mounted_path(&places.volumes, gvfs_root_from_env().as_deref(), &uri))
         {
-            self.show_location(Location::Directory(path), shown, window, cx);
+            self.show_location(Location::Directory(path), request.shown, window, cx);
             return;
         }
-        let label = uri.label(title);
-        match spawn_mount(&gio, uri) {
+        let saved = self
+            .network
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.uri == uri);
+        if request.typed.is_some() || !saved {
+            return self.start_connect(request, None, window, cx);
+        }
+        // A saved server: its password is read before the mount starts.
+        self.network.next_pending += 1;
+        let id = self.network.next_pending;
+        let label = uri.label(request.title.as_deref());
+        self.network.pending = Some((id, label.clone()));
+        self.say(
+            Severity::Info,
+            format!("Connecting to {label}\u{2026}"),
+            window,
+            cx,
+        );
+        cx.notify();
+        let cached = self.network.keyring.store();
+        let lookup = cx.background_executor().spawn(async move {
+            let store = job_store(cached);
+            let stored = stored_password(store.as_ref(), &uri);
+            (store, stored)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (store, stored) = lookup.await;
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                this.network.keyring = Keyring::Ready(store);
+                if this.network.pending.as_ref().map(|(pending, _)| *pending) != Some(id) {
+                    return;
+                }
+                this.network.pending = None;
+                let stored = match stored {
+                    Ok(stored) => stored,
+                    Err(error) => {
+                        let text = format!("Connecting without the saved password: {error}");
+                        this.say(Severity::Warning, text, window, cx);
+                        None
+                    }
+                };
+                this.start_connect(request, stored, window, cx);
+            }) {
+                log::debug!("the explorer closed before the saved password was read: {closed}");
+            }
+        })
+        .detach();
+    }
+
+    /// Starts `gio mount` for the request; `stored` is the saved password.
+    fn start_connect(
+        &mut self,
+        request: ConnectRequest,
+        stored: Option<SecretString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(gio) = self.gio() else {
+            return self.say(Severity::Info, MISSING_GIO, window, cx);
+        };
+        let ConnectRequest {
+            uri,
+            title,
+            shown,
+            typed,
+            remember,
+        } = request;
+        let label = uri.label(title.as_deref());
+        match spawn_mount(&gio, &uri) {
             Ok(session) => {
                 self.network.attempt = Some(Attempt {
-                    goal: Goal::Connect(uri.clone()),
+                    goal: Goal::Connect(uri),
                     label: label.clone(),
+                    policy: PasswordPolicy::new(typed.clone(), stored),
+                    remember,
+                    to_save: typed,
                     shown,
                     session,
                 });
@@ -389,6 +599,82 @@ impl Explorer {
         }
     }
 
+    /// Probes the keyring once, off the UI thread (the probe can take 5 s).
+    pub(crate) fn probe_keyring(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !matches!(self.network.keyring, Keyring::Unprobed) {
+            return;
+        }
+        self.network.keyring = Keyring::Probing;
+        let probe = cx
+            .background_executor()
+            .spawn(async { Arc::<dyn SecretStore>::from(create_secret_store()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let store = probe.await;
+            if let Err(closed) = this.update_in(cx, |this, _window, cx| {
+                this.network.keyring = Keyring::Ready(store);
+                cx.notify();
+            }) {
+                log::debug!("the explorer closed before the keyring was probed: {closed}");
+            }
+        })
+        .detach();
+    }
+
+    /// After a successful mount: saves the server and its password, or
+    /// forgets the password, as `remember` says. Off the UI thread; a failure
+    /// is a notice, never holding the password.
+    fn save_server(
+        &mut self,
+        uri: ServerUri,
+        remember: Remember,
+        password: Option<SecretString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = save_plan(remember, &self.network.bookmarks, &uri, password.is_some());
+        if !(plan.add_bookmark || plan.set_password || plan.forget_password) {
+            return;
+        }
+        let file = self.bookmarks.path().map(Path::to_path_buf);
+        let cached = self.network.keyring.store();
+        let label = uri.label(None);
+        let job = cx.background_executor().spawn(async move {
+            let added = match (&file, plan.add_bookmark) {
+                (Some(file), true) => Some(bookmarks::add_network(file, &uri, Some(&label))),
+                _ => None,
+            };
+            let keyring = (plan.set_password || plan.forget_password).then(|| {
+                let store = job_store(cached);
+                let set = password.as_ref().filter(|_| plan.set_password);
+                let result = apply_to_keyring(store.as_ref(), &uri, set, plan.forget_password);
+                (store, result)
+            });
+            (added, keyring)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (added, keyring) = job.await;
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                if let Some(Err(error)) = added {
+                    log::warn!("the GTK bookmarks were not written: {error}");
+                    let text = format!("Could not save the server as a bookmark ({error})");
+                    this.say(Severity::Error, text, window, cx);
+                }
+                if let Some((store, result)) = keyring {
+                    this.network.keyring = Keyring::Ready(store);
+                    if let Err((action, error)) = result {
+                        let text = failure_notice(action, &error);
+                        this.say(Severity::Error, text, window, cx);
+                    }
+                }
+                this.attach_bookmark_watch();
+                this.reload_favorites(cx);
+            }) {
+                log::debug!("the explorer closed before the server was saved: {closed}");
+            }
+        })
+        .detach();
+    }
+
     /// Takes what the running attempt reported since the last tick.
     pub(crate) fn pump_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         loop {
@@ -396,7 +682,7 @@ impl Explorer {
                 return;
             };
             match attempt.session.events.try_recv() {
-                Ok(MountEvent::Prompt(prompt)) => self.open_mount_prompt(prompt, window, cx),
+                Ok(MountEvent::Prompt(prompt)) => self.on_mount_prompt(prompt, window, cx),
                 Ok(MountEvent::Done(outcome)) => return self.finish_mount(outcome, window, cx),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -405,6 +691,22 @@ impl Explorer {
                 }
             }
         }
+    }
+
+    /// A prompt of gio: the first Password prompt of an attempt is answered
+    /// with the typed or saved password; everything else, and a password
+    /// asked again, goes to the person.
+    fn on_mount_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(attempt) = self.network.attempt.as_mut()
+            && let PromptReply::Use(password) = attempt.policy.reply(&prompt)
+        {
+            attempt
+                .session
+                .control
+                .answer(Answer::Line(Secret::from_secret(&password)));
+            return;
+        }
+        self.open_mount_prompt(prompt, window, cx);
     }
 
     /// Shows gio's question; the answer is sent when it is given.
@@ -491,12 +793,19 @@ impl Explorer {
         let Some(input) = dialog.input else {
             return;
         };
-        let answer = Secret::from_string(input.read(cx).value().to_string());
+        let text = input.read(cx).value().to_string();
         input.update(cx, |input, cx| input.set_value("", window, cx));
         self.dialogs.close();
         self.dialog_closed(window, cx);
-        if let Some(attempt) = &self.network.attempt {
-            attempt.session.control.answer(Answer::Line(answer));
+        if let Some(attempt) = self.network.attempt.as_mut() {
+            // What the person gave gio is what Remember password keeps.
+            if dialog.prompt.is_secret() && attempt.remember == Remember::Yes && !text.is_empty() {
+                attempt.to_save = Some(SecretString::from(text.clone()));
+            }
+            attempt
+                .session
+                .control
+                .answer(Answer::Line(Secret::from_string(text)));
         }
     }
 
@@ -533,6 +842,16 @@ impl Explorer {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         let Some(attempt) = self.network.attempt.take() else {
+            // A connect still reading the saved password: forget it.
+            if let Some((_, label)) = self.network.pending.take() {
+                self.say(
+                    Severity::Info,
+                    format!("Cancelled connecting to {label}"),
+                    window,
+                    cx,
+                );
+                cx.notify();
+            }
             return;
         };
         attempt.session.control.cancel();
@@ -564,9 +883,14 @@ impl Explorer {
         self.devices.working.remove(attempt.working_key());
         cx.notify();
         let Attempt {
-            goal, label, shown, ..
+            goal,
+            label,
+            shown,
+            remember,
+            to_save,
+            ..
         } = &attempt;
-        let shown = *shown;
+        let (shown, remember) = (*shown, *remember);
         match (outcome, goal) {
             (MountOutcome::Cancelled, _) => {}
             (MountOutcome::Failed(message), Goal::Connect(_)) => self.say(
@@ -579,6 +903,7 @@ impl Explorer {
                 self.unlock_failed(target, label, message, window, cx);
             }
             (MountOutcome::Mounted, Goal::Connect(uri)) => {
+                self.save_server(uri.clone(), remember, to_save.clone(), window, cx);
                 self.open_mounted(uri, label, shown, window, cx);
             }
             (MountOutcome::Mounted, Goal::Unlock(target)) => {
@@ -635,6 +960,10 @@ impl Explorer {
                 self.network.attempt = Some(Attempt {
                     goal: Goal::Unlock(target),
                     label: label.clone(),
+                    // A passphrase is never kept: no policy, no saving.
+                    policy: PasswordPolicy::default(),
+                    remember: Remember::Unchanged,
+                    to_save: None,
                     shown,
                     session,
                 });
@@ -818,12 +1147,28 @@ impl Explorer {
         let Some(file) = self.bookmarks.path().map(std::path::Path::to_path_buf) else {
             return;
         };
-        let write = cx
-            .background_executor()
-            .spawn(async move { bookmarks::remove_network(&file, &uri) });
+        // The saved password goes with the last bookmark of its account.
+        let forget = !account_saved(&self.network.bookmarks, &uri);
+        let cached = self.network.keyring.store();
+        let write = cx.background_executor().spawn(async move {
+            let written = bookmarks::remove_network(&file, &uri);
+            let forgotten = (written.is_ok() && forget).then(|| {
+                let store = job_store(cached);
+                let result = forget_password(store.as_ref(), &uri);
+                (store, result)
+            });
+            (written, forgotten)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let written = write.await;
+            let (written, forgotten) = write.await;
             if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                if let Some((store, result)) = forgotten {
+                    this.network.keyring = Keyring::Ready(store);
+                    if let Err(error) = result {
+                        let text = failure_notice(Action::Forget, &error);
+                        this.say(Severity::Error, text, window, cx);
+                    }
+                }
                 if let Err(error) = written {
                     log::warn!("the GTK bookmarks were not written: {error}");
                     this.say(
@@ -1038,6 +1383,64 @@ mod tests {
         let mut alone = Vec::new();
         add_connect_row(&mut alone, true);
         assert_eq!(alone.len(), 1, "no separator on an empty menu");
+    }
+
+    fn saved(text: &str) -> NetworkBookmark {
+        NetworkBookmark {
+            uri: uri(text),
+            title: None,
+        }
+    }
+
+    #[test]
+    fn remembering_saves_the_server_once_and_the_password_when_there_is_one() {
+        let none: [NetworkBookmark; 0] = [];
+        assert_eq!(
+            save_plan(Remember::Yes, &none, &uri("sftp://bob@h/srv"), true),
+            SavePlan {
+                add_bookmark: true,
+                set_password: true,
+                forget_password: false
+            }
+        );
+        let known = [saved("sftp://bob@h/srv")];
+        assert_eq!(
+            save_plan(Remember::Yes, &known, &uri("sftp://bob@h/srv"), false),
+            SavePlan {
+                add_bookmark: false,
+                set_password: false,
+                forget_password: false
+            },
+            "a saved server without a typed password changes nothing"
+        );
+    }
+
+    #[test]
+    fn not_remembering_forgets_only_a_saved_account() {
+        let known = [saved("sftp://bob@h/srv")];
+        let plan = |remember, text: &str| save_plan(remember, &known, &uri(text), true);
+        assert!(plan(Remember::No, "sftp://bob@h/other").forget_password);
+        assert!(!plan(Remember::No, "sftp://ann@h/srv").forget_password);
+        let unchanged = plan(Remember::Unchanged, "sftp://bob@h/srv");
+        assert_eq!(
+            unchanged,
+            SavePlan {
+                add_bookmark: false,
+                set_password: false,
+                forget_password: false
+            },
+            "a click on a saved server saves and forgets nothing"
+        );
+        let no = plan(Remember::No, "sftp://ann@h/srv");
+        assert!(!no.add_bookmark && !no.set_password);
+    }
+
+    #[test]
+    fn a_shared_account_keeps_its_password_while_another_bookmark_uses_it() {
+        let bookmarks = [saved("sftp://bob@h/a"), saved("smb://bob@h/a")];
+        assert!(account_saved(&bookmarks, &uri("sftp://bob@h/b")));
+        assert!(!account_saved(&bookmarks, &uri("ftp://bob@h/a")));
+        assert!(!account_saved(&[], &uri("sftp://bob@h/a")));
     }
 
     #[test]
