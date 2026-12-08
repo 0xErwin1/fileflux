@@ -58,6 +58,8 @@
             libxi
             vulkan-loader
             alsa-lib
+            # libdbus-sys, through the keyring crate (saved server passwords).
+            dbus
           ];
 
           nativeBuildInputs = with pkgs; [

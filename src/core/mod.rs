@@ -31,6 +31,7 @@ pub mod navigation;
 pub mod network;
 pub mod ops;
 pub mod owner_helper;
+pub mod password_store;
 pub mod pause;
 pub mod perms;
 pub mod places;

@@ -75,7 +75,7 @@ impl Scheme {
     }
 
     /// The port the scheme uses when the address names none.
-    fn default_port(self) -> Option<u16> {
+    pub(crate) fn default_port(self) -> Option<u16> {
         match self {
             Self::Sftp => Some(22),
             Self::Ftp | Self::Ftps => Some(21),
