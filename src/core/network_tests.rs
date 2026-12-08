@@ -1531,6 +1531,34 @@ fn a_passphrase_answer_is_never_the_delivered_password() {
     );
 }
 
+/// gvfsd-sftp asks for a key passphrase through gio's own `Password` label;
+/// only the message above it says it is a passphrase.
+#[test]
+fn gios_sftp_key_passphrase_prompt_is_not_the_account_password() {
+    let prompts = scan(&["Enter passphrase for secure key for \u{201c}h\u{201d}\nPassword: "]);
+    let [prompt] = prompts.as_slice() else {
+        panic!("one prompt: {prompts:?}");
+    };
+    assert!(!prompt.is_account_password());
+    let mut policy = PasswordPolicy::new(Some(secret("typed")), Some(secret("stored")));
+    assert!(matches!(policy.reply(prompt), PromptReply::AskUser));
+    policy.typed_answer(prompt, &secret("key-pass"));
+    assert!(policy.delivered().is_none());
+}
+
+#[test]
+fn gios_account_password_prompt_after_a_message_is_recognised() {
+    let prompts = scan(&[
+        "Enter password for \u{201c}h\u{201d}\nUser [bob]: ",
+        "Password: ",
+    ]);
+    let [user, password] = prompts.as_slice() else {
+        panic!("two prompts: {prompts:?}");
+    };
+    assert!(!user.is_account_password());
+    assert!(password.is_account_password());
+}
+
 #[test]
 fn a_typed_password_gio_never_asked_for_is_not_delivered() {
     let scratch = Scratch::new("never-asked");

@@ -901,10 +901,18 @@ impl Prompt {
 
     /// Whether this is the server account's password prompt (`Password`),
     /// as opposed to a key passphrase or another secret.
+    ///
+    /// gio prints its own `Password` label for every secret a gvfs backend
+    /// asks for, so an SSH key passphrase (gvfsd-sftp: "Enter passphrase for
+    /// secure key for …") carries the same label; only the message above it
+    /// tells them apart. gio runs under `LC_ALL=C`, so that message is English.
     #[must_use]
     pub fn is_account_password(&self) -> bool {
-        matches!(self, Self::Text { kind: PromptKind::Password, label, .. }
-            if label.trim().eq_ignore_ascii_case("password"))
+        matches!(self, Self::Text { kind: PromptKind::Password, label, message, .. }
+            if label.trim().eq_ignore_ascii_case("password")
+                && !message
+                    .iter()
+                    .any(|line| line.to_ascii_lowercase().contains("passphrase")))
     }
 
     /// Whether the answer is a secret that must be masked.
