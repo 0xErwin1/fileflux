@@ -118,8 +118,8 @@ impl std::fmt::Display for UriError {
             Self::InvalidPort => f.write_str("The port must be a number from 1 to 65535"),
             Self::InvalidCharacter => f.write_str("The address cannot contain control characters"),
             Self::PasswordInUri => f.write_str(
-                "Do not put the password in the address: leave it out and enter it in the \
-                 password prompt that appears when connecting",
+                "Type the password in the Password field, not in the address (or in the \
+                 password prompt that appears when connecting)",
             ),
         }
     }
@@ -228,6 +228,20 @@ impl ServerUri {
             port,
             path: path.replace(' ', "%20"),
         })
+    }
+
+    /// Whether `other` is the same server: everything equal, a port the
+    /// scheme uses by default counting as no port (`sftp://h:22/` and
+    /// `sftp://h/`).
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        let default = self.scheme.default_port();
+        let effective = |uri: &Self| uri.port.filter(|port| Some(*port) != default);
+        self.scheme == other.scheme
+            && self.user == other.user
+            && self.host == other.host
+            && self.path == other.path
+            && effective(self) == effective(other)
     }
 
     fn host_display(&self) -> String {
@@ -380,12 +394,6 @@ impl Protocol {
         self.scheme().default_port()
     }
 
-    /// Whether the form shows a Port field.
-    #[must_use]
-    pub fn has_port(self) -> bool {
-        !matches!(self, Self::Smb | Self::Nextcloud)
-    }
-
     /// What the optional "no account" checkbox is called: guest for smb,
     /// anonymous for ftp and ftps; the others have none.
     #[must_use]
@@ -420,6 +428,7 @@ pub enum FormField {
     Port,
     Share,
     User,
+    Domain,
 }
 
 /// Why the form cannot become an address, and where to show it.
@@ -482,6 +491,13 @@ fn form_host(form: &ServerForm) -> Result<String, FormError> {
     if host.starts_with('[') || !host.contains(':') {
         return Ok(host.to_owned());
     }
+    if let Some((name, port)) = host.rsplit_once(':')
+        && !name.contains(':')
+        && !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(refuse(FormField::Host, "Put the port in the Port field"));
+    }
     host.parse::<std::net::Ipv6Addr>()
         .map(|_| format!("[{host}]"))
         .map_err(|_| refuse(FormField::Host, UriError::InvalidHost.to_string()))
@@ -503,14 +519,27 @@ pub fn build_uri(form: &ServerForm) -> Result<ServerUri, FormError> {
         "" => None,
         text => Some(parse_port(text).map_err(|error| refuse(FormField::Port, error.to_string()))?),
     }
-    .filter(|port| protocol.has_port() && Some(*port) != scheme.default_port());
+    .filter(|port| Some(*port) != scheme.default_port());
     let guest = form.anonymous && protocol.anonymous_label().is_some();
     let user = form.user.trim();
     let domain = form.domain.trim();
     // Like a typed `user:password@host`, a colon in the account is taken for
-    // a password and refused, so a password never ends up in the address.
-    if user.contains(':') || domain.contains(':') {
+    // a password and refused, so a password never ends up in the address. A
+    // field the form hides (guest, anonymous, a domain outside smb) is not
+    // read at all.
+    let domain = if protocol == Protocol::Smb {
+        domain
+    } else {
+        ""
+    };
+    if !guest && user.contains(':') {
         return Err(refuse(FormField::User, UriError::PasswordInUri.to_string()));
+    }
+    if !guest && domain.contains(':') {
+        return Err(refuse(
+            FormField::Domain,
+            UriError::PasswordInUri.to_string(),
+        ));
     }
     let user_info = match (guest, user) {
         (true, _) | (false, "") => None,
@@ -650,14 +679,20 @@ pub enum PromptReply {
     AskUser,
 }
 
-/// Decides which prompts get a password without asking: the dialog's typed
-/// password, else the stored one, goes to the first Password prompt of an
-/// attempt and only to that one. A second Password prompt (the password was
-/// wrong or expired) and every other prompt go to the person, so a wrong
-/// stored password is never tried in a loop.
+/// Decides which prompts get a password without asking and remembers which
+/// password gio received for the server's account.
+///
+/// Only the account's Password prompt (the one labelled `Password`) counts:
+/// a key passphrase or any other secret is neither answered from the
+/// keyring nor ever reported as the account's password. The typed or stored
+/// password goes to the first such prompt of an attempt and only to that
+/// one; a second (the password was wrong or expired) goes to the person, so
+/// a wrong stored password is never tried in a loop. What the person types
+/// at an account Password prompt replaces what was delivered before.
 #[derive(Debug, Default)]
 pub struct PasswordPolicy {
     first: Option<SecretString>,
+    delivered: Option<SecretString>,
 }
 
 impl PasswordPolicy {
@@ -667,21 +702,36 @@ impl PasswordPolicy {
         let usable = |secret: &SecretString| !secret.expose_secret().is_empty();
         Self {
             first: typed.filter(usable).or_else(|| stored.filter(usable)),
+            delivered: None,
         }
     }
 
     /// The reply to `prompt`; the password is handed out once.
     pub fn reply(&mut self, prompt: &Prompt) -> PromptReply {
-        match prompt {
-            Prompt::Text {
-                kind: PromptKind::Password,
-                ..
-            } => self
-                .first
-                .take()
-                .map_or(PromptReply::AskUser, PromptReply::Use),
-            _ => PromptReply::AskUser,
+        if !prompt.is_account_password() {
+            return PromptReply::AskUser;
         }
+        match self.first.take() {
+            Some(password) => {
+                self.delivered = Some(password.clone());
+                PromptReply::Use(password)
+            }
+            None => PromptReply::AskUser,
+        }
+    }
+
+    /// The person answered `prompt` with `answer`.
+    pub fn typed_answer(&mut self, prompt: &Prompt, answer: &SecretString) {
+        if prompt.is_account_password() && !answer.expose_secret().is_empty() {
+            self.delivered = Some(answer.clone());
+        }
+    }
+
+    /// The password gio received for the account, if it asked for one: what
+    /// may be saved once the mount succeeds.
+    #[must_use]
+    pub fn delivered(&self) -> Option<&SecretString> {
+        self.delivered.as_ref()
     }
 }
 
@@ -847,6 +897,14 @@ impl Prompt {
             Self::Text { kind, .. } => Some(*kind),
             Self::Question { .. } => None,
         }
+    }
+
+    /// Whether this is the server account's password prompt (`Password`),
+    /// as opposed to a key passphrase or another secret.
+    #[must_use]
+    pub fn is_account_password(&self) -> bool {
+        matches!(self, Self::Text { kind: PromptKind::Password, label, .. }
+            if label.trim().eq_ignore_ascii_case("password"))
     }
 
     /// Whether the answer is a secret that must be masked.

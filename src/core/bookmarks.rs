@@ -276,7 +276,7 @@ impl BookmarkFile {
     /// Appends the network bookmark `uri` (as `uri label`) unless it is one
     /// already; whether it did. Other lines keep their bytes.
     fn append_network(&mut self, uri: &ServerUri, label: Option<&str>) -> bool {
-        if self.network().iter().any(|known| known.uri == *uri) {
+        if self.network().iter().any(|known| known.uri.same_as(uri)) {
             return false;
         }
         // A label with a control character would split the line.

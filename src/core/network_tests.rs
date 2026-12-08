@@ -240,6 +240,10 @@ fn a_password_in_the_address_is_refused_with_a_hint() {
             "tells where to type it: {message}"
         );
         assert!(
+            message.contains("Password field"),
+            "fits the form: {message}"
+        );
+        assert!(
             !message.contains("hunter2") && !message.contains("pw@"),
             "{message}"
         );
@@ -1109,11 +1113,22 @@ fn nextcloud_derives_its_path_from_the_user() {
     let mut f = form(Protocol::Nextcloud, "cloud.example.org");
     f.user = "ana".to_owned();
     f.path = "ignored".to_owned();
-    f.port = "8443".to_owned();
     assert_eq!(
         built(&f),
         "davs://ana@cloud.example.org/remote.php/dav/files/ana/"
     );
+    f.port = "8443".to_owned();
+    assert_eq!(
+        built(&f),
+        "davs://ana@cloud.example.org:8443/remote.php/dav/files/ana/",
+        "a typed port is never dropped"
+    );
+    f.port = "443".to_owned();
+    assert_eq!(
+        built(&f),
+        "davs://ana@cloud.example.org/remote.php/dav/files/ana/"
+    );
+    f.port.clear();
     f.user = "ana b@c".to_owned();
     assert_eq!(
         built(&f),
@@ -1364,4 +1379,164 @@ fn a_stored_password_stays_out_of_argv_and_the_environment() {
     }
     assert!(!scratch.read("argv").contains("stored-Pw"));
     assert!(!scratch.read("env").contains("stored-Pw"));
+}
+
+#[test]
+fn smb_keeps_a_typed_port() {
+    let mut f = form(Protocol::Smb, "nas");
+    f.share = "media".to_owned();
+    f.port = "4455".to_owned();
+    assert_eq!(built(&f), "smb://nas:4455/media");
+}
+
+#[test]
+fn every_protocol_takes_a_port() {
+    for protocol in Protocol::ALL {
+        let mut f = form(protocol, "h");
+        f.share = "s".to_owned();
+        f.user = "u".to_owned();
+        f.port = "2222".to_owned();
+        assert!(built(&f).contains("h:2222"), "{protocol:?}: {}", built(&f));
+    }
+}
+
+#[test]
+fn default_ports_are_left_out_for_ftps_and_dav() {
+    let mut f = form(Protocol::Ftps, "h");
+    f.port = "21".to_owned();
+    assert_eq!(built(&f), "ftps://h/");
+    let mut f = form(Protocol::Dav, "h");
+    f.port = "443".to_owned();
+    assert_eq!(built(&f), "dav://h:443/", "443 is not the default of dav");
+    f.port = "80".to_owned();
+    assert_eq!(built(&f), "dav://h/");
+    let mut f = form(Protocol::Davs, "h");
+    f.port = "443".to_owned();
+    assert_eq!(built(&f), "davs://h/");
+}
+
+#[test]
+fn a_zone_id_ipv6_host_is_refused() {
+    let f = form(Protocol::Sftp, "fe80::1%eth0");
+    assert_eq!(build_uri(&f).expect_err("refused").field, FormField::Host);
+    assert!(ServerUri::parse("sftp://[fe80::1%eth0]/").is_err());
+}
+
+#[test]
+fn a_port_typed_in_the_host_field_says_where_it_goes() {
+    for host in ["files.example.org:22", "10.0.0.1:2222"] {
+        let error = build_uri(&form(Protocol::Sftp, host)).expect_err("refused");
+        assert_eq!(error.field, FormField::Host, "{host}");
+        assert_eq!(error.message, "Put the port in the Port field", "{host}");
+    }
+}
+
+#[test]
+fn a_colon_in_a_hidden_account_field_is_ignored() {
+    let mut f = form(Protocol::Ftp, "h");
+    f.anonymous = true;
+    f.user = "ana:hunter2".to_owned();
+    assert_eq!(built(&f), "ftp://h/");
+    let mut f = form(Protocol::Smb, "nas");
+    f.share = "m".to_owned();
+    f.anonymous = true;
+    f.user = "a:b".to_owned();
+    f.domain = "d:e".to_owned();
+    assert_eq!(built(&f), "smb://nas/m");
+    let mut f = form(Protocol::Sftp, "h");
+    f.domain = "d:e".to_owned();
+    assert_eq!(built(&f), "sftp://h/", "the domain only exists for smb");
+}
+
+#[test]
+fn a_colon_in_the_domain_is_reported_on_the_domain() {
+    let mut f = form(Protocol::Smb, "nas");
+    f.share = "m".to_owned();
+    f.user = "ana".to_owned();
+    f.domain = "d:pw".to_owned();
+    assert_eq!(build_uri(&f).expect_err("refused").field, FormField::Domain);
+}
+
+#[test]
+fn the_same_server_ignores_the_default_port() {
+    assert!(uri("sftp://bob@h:22/srv").same_as(&uri("sftp://bob@h/srv")));
+    assert!(uri("ftps://h:21/").same_as(&uri("ftps://h/")));
+    assert!(uri("davs://h:443/x").same_as(&uri("davs://h/x")));
+    assert!(!uri("sftp://bob@h:2222/srv").same_as(&uri("sftp://bob@h/srv")));
+    assert!(!uri("sftp://bob@h/srv").same_as(&uri("sftp://ann@h/srv")));
+    assert!(!uri("sftp://bob@h/srv").same_as(&uri("sftp://bob@h/other")));
+    assert!(!uri("dav://h:443/").same_as(&uri("dav://h/")));
+}
+
+fn text_prompt(kind: PromptKind, label: &str) -> Prompt {
+    Prompt::Text {
+        kind,
+        label: label.to_owned(),
+        default: None,
+        message: Vec::new(),
+    }
+}
+
+#[test]
+fn only_the_account_password_prompt_gets_the_stored_password() {
+    let mut policy = PasswordPolicy::new(None, Some(secret("stored")));
+    let passphrase = text_prompt(
+        PromptKind::Password,
+        "Enter passphrase for key '/home/me/id'",
+    );
+    assert!(matches!(policy.reply(&passphrase), PromptReply::AskUser));
+    assert!(policy.delivered().is_none());
+    assert!(matches!(
+        policy.reply(&password_prompt()),
+        PromptReply::Use(_)
+    ));
+}
+
+#[test]
+fn the_delivered_password_is_what_gio_received_for_the_account() {
+    let mut policy = PasswordPolicy::new(Some(secret("typed")), None);
+    assert!(policy.delivered().is_none(), "nothing was asked yet");
+    assert!(matches!(
+        policy.reply(&password_prompt()),
+        PromptReply::Use(_)
+    ));
+    assert_eq!(
+        policy.delivered().map(secrecy::ExposeSecret::expose_secret),
+        Some("typed")
+    );
+    // The first one was wrong: what the person types next replaces it.
+    policy.typed_answer(&password_prompt(), &secret("fixed"));
+    assert_eq!(
+        policy.delivered().map(secrecy::ExposeSecret::expose_secret),
+        Some("fixed")
+    );
+}
+
+#[test]
+fn a_passphrase_answer_is_never_the_delivered_password() {
+    let mut policy = PasswordPolicy::new(None, None);
+    let passphrase = text_prompt(PromptKind::Password, "Enter passphrase for key");
+    policy.typed_answer(&passphrase, &secret("key-secret"));
+    policy.typed_answer(&text_prompt(PromptKind::User, "User"), &secret("bob"));
+    assert!(policy.delivered().is_none());
+    policy.typed_answer(&password_prompt(), &secret(""));
+    assert!(
+        policy.delivered().is_none(),
+        "an empty answer is no password"
+    );
+    policy.typed_answer(&password_prompt(), &secret("pw"));
+    assert_eq!(
+        policy.delivered().map(secrecy::ExposeSecret::expose_secret),
+        Some("pw")
+    );
+}
+
+#[test]
+fn a_typed_password_gio_never_asked_for_is_not_delivered() {
+    let scratch = Scratch::new("never-asked");
+    let gio = scratch.gio("exit 0");
+    let session = start(&gio, &uri("sftp://example.com/"));
+    let policy = PasswordPolicy::new(Some(secret("typed")), None);
+    assert_eq!(done(&session), MountOutcome::Mounted);
+    assert!(policy.delivered().is_none());
 }

@@ -663,3 +663,73 @@ fn a_label_with_a_line_break_is_dropped_so_the_line_stays_one_line() {
     assert!(add_network(&file, &server("ftp://h/"), Some("a\nfile:///etc x")).expect("added"));
     assert_eq!(std::fs::read(&file).expect("reads"), b"ftp://h/\n");
 }
+
+#[test]
+fn a_server_with_its_default_port_spelled_is_the_same_bookmark() {
+    let scratch = Scratch::new("add-network-port");
+    let file = scratch.write(b"sftp://bob@h:22/srv\n");
+    assert!(!add_network(&file, &server("sftp://bob@h/srv"), Some("x")).expect("ok"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"sftp://bob@h:22/srv\n"
+    );
+    assert!(
+        add_network(&file, &server("sftp://bob@h:2222/srv"), None).expect("a real port differs")
+    );
+}
+
+#[test]
+fn a_crlf_file_gets_a_crlf_line() {
+    let scratch = Scratch::new("add-network-crlf");
+    let file = scratch.write(b"file:///a A\r\nfile:///b B\r\n");
+    assert!(add_network(&file, &server("ftp://h/"), Some("H")).expect("added"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"file:///a A\r\nfile:///b B\r\nftp://h/ H\r\n"
+    );
+}
+
+#[test]
+fn a_tab_or_a_carriage_return_in_a_label_drops_the_label() {
+    for label in ["a\tb", "a\rb"] {
+        let scratch = Scratch::new("add-network-ctl");
+        let file = scratch.write(b"");
+        assert!(add_network(&file, &server("ftp://h/"), Some(label)).expect("added"));
+        assert_eq!(
+            std::fs::read(&file).expect("reads"),
+            b"ftp://h/\n",
+            "{label:?}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_directory_is_created_like_the_other_adds_or_fails_cleanly() {
+    let scratch = Scratch::new("add-network-nodir");
+    let file = scratch.file();
+    let ours = add_network(&file, &server("ftp://h/"), None);
+    let theirs = add(
+        &scratch.0.join("other/gtk-3.0/bookmarks"),
+        Path::new("/srv/a"),
+    );
+    assert_eq!(
+        ours.is_ok(),
+        theirs.is_ok(),
+        "same behaviour as add: {ours:?} {theirs:?}"
+    );
+}
+
+#[test]
+fn a_read_only_directory_fails_and_leaves_the_file_alone() {
+    let scratch = Scratch::new("add-network-readonly");
+    let file = scratch.write(b"file:///a A\n");
+    let dir = file.parent().expect("has a parent").to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let result = add_network(&file, &server("ftp://h/"), None);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        return; // running as root: permissions do not apply
+    }
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&file).expect("reads"), b"file:///a A\n");
+}

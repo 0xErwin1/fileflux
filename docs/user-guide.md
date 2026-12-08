@@ -253,19 +253,20 @@ A two-pane dialog. The left pane lists your **saved servers** (the network bookm
 | Protocol | Fields |
 |---|---|
 | SFTP | Host, Port (22), User, Folder. SSH keys come from `ssh-agent` and your SSH config; there is no key file to pick |
-| SMB (Windows share) | Host, Share, Folder, Domain or workgroup, User. **Connect as guest** hides the user, domain and password |
+| SMB (Windows share) | Host, optional Port, Share, Folder, Domain or workgroup, User. **Connect as guest** hides the user, domain and password |
 | FTP, FTPS | Host, Port (21), User, Folder. **Anonymous** hides the user and the password |
 | WebDAV, WebDAV over HTTPS | Host, optional Port, Path, User |
-| Nextcloud / ownCloud | Server and User; the path `/remote.php/dav/files/<user>/` is derived. With two-factor authentication create an app password and use it as the password |
+| Nextcloud / ownCloud | Server, optional Port (for example 8443), and User; the path `/remote.php/dav/files/<user>/` is derived. With two-factor authentication create an app password and use it as the password |
 
-Every protocol also has a masked **Password** (with a Show toggle) and **Remember password**. The **Address** line under the form shows the address that will be mounted; it never contains the password. A host, a share (SMB) or a user (Nextcloud) that is missing, or a port outside 1 to 65535, is reported under its field and nothing connects. A colon in the user is refused: it would be a password. Esc closes the dialog.
+Every protocol also has a masked **Password** (with a Show toggle) and **Remember password**. The **Address** line under the form shows the address that will be mounted; it never contains the password. A host, a share (SMB) or a user (Nextcloud) that is missing, or a port outside 1 to 65535, is reported under its field and nothing connects. Every protocol has a Port field, and a port you type is never dropped when you switch protocol; a port left empty means the protocol's own (22, 21, 80, 443). A port typed in the Host field is refused ("Put the port in the Port field"). A colon in the user or the domain is refused, because it would be a password, unless Guest or Anonymous hides that field. Esc closes the dialog.
 
 The password goes to `gio` only through its standard input, never in the address, the command line, the environment, the logs or a notice.
 
 ### Saved servers and the keyring
 
 - **Where passwords live.** In the system keyring through the Secret Service (GNOME Keyring, KWallet or any other that implements it), under the service name `fileflux`, one entry per account: `fileflux:server:<scheme>://[user@]host[:port][/share]`. The server itself is a line of the GTK bookmarks file (`uri label`), so Nautilus and Thunar show it too; the file never holds a password.
-- **Remember password** saves both, but only after the connection succeeded, so a wrong password is never kept. If you typed no password in the form, the one you give `gio` in its prompt is kept. A server you saved before is not added twice.
+- **Remember password** saves the server and, when there is one, the password, but only after the connection succeeded, so a wrong password is never kept. The password kept is the one `gio` received for the server's **Password** question: the one typed in the form, or the one you gave `gio` in its prompt (the last one, if it asked twice). A key passphrase or any other secret `gio` asks for is never kept, and a password `gio` never asked for (an SSH key login, cached authentication) is not kept either: the notice says "Saved <server>. The server did not ask for a password, so none was stored." A server you saved before is not added twice, also when its line spells the default port (`sftp://bob@host:22/`).
+- **Retyping a saved server.** When the form matches a saved server whose password is in the keyring, Remember password starts ticked (the keyring is read in the background), so connecting again keeps it. A box you never touched forgets nothing; unticking it does.
 - **Connecting to a saved server** reads its password from the keyring in the background and answers `gio`'s first password question with it, once. If `gio` asks again (the password changed or expired), Fileflux shows the usual masked prompt and does not try the saved one again.
 - **Forgetting.** Connect through the form with Remember password unticked and the saved password of that account is deleted (the bookmark stays). **Remove bookmark** deletes the bookmark and the password of its account, unless another bookmark still uses the same account.
 - **Without a keyring** (no Secret Service running), **Remember password** is disabled with "No keyring found: the password is asked for each time." Nothing is saved and removing a bookmark says nothing about the keyring. While Fileflux probes the keyring (in the background; it can take a few seconds) the box is disabled too.
@@ -274,7 +275,7 @@ The password goes to `gio` only through its standard input, never in the address
 ### Connecting
 
 - If the server needs a user, a domain or a password that the form did not give, `gio` asks and Fileflux shows each question in a dialog. An unknown SSH host key (or another question with choices) is shown with one button per choice. Typing a full address with a password (`sftp://user:secret@host`) is refused wherever an address is read.
-- **Cancel** in a question, or the **Connecting…** row of the sidebar, stops the attempt and kills `gio`. A failure shows `gio`'s message in a notice. When the mount is ready its folder (`$XDG_RUNTIME_DIR/gvfs/…`) opens. Only one connection is attempted at a time. A server that is already mounted just opens; nothing is saved then.
+- **Cancel** in a question, or the **Connecting…** row of the sidebar, stops the attempt and kills `gio`. A failure shows `gio`'s message in a notice. When the mount is ready its folder (`$XDG_RUNTIME_DIR/gvfs/…`) opens. Only one connection is attempted at a time. A server that is already mounted just opens, but Remember password still applies: ticked, it saves the server without a password ("Already connected: <server> was saved without its password.", because nothing was asked); unticked on a saved server, it forgets the saved password.
 - The network lines of the GTK bookmarks file are listed under Network, with their label or else the host and path. A click opens the mount, connecting first when it is not mounted. The row's menu has **Connect** and **Remove bookmark** (it deletes only that bookmark's lines and, as above, its saved password). Unmount a connected server from the **Devices** section like any other gvfs mount.
 
 ### Not supported

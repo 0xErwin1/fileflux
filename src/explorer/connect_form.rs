@@ -56,7 +56,7 @@ pub(crate) fn layout(protocol: Protocol, guest: bool) -> FormLayout {
         } else {
             "Host"
         },
-        port: protocol.has_port(),
+        port: true,
         share: protocol == Protocol::Smb,
         folder: match protocol {
             Protocol::Nextcloud => None,
@@ -140,6 +140,24 @@ pub(crate) fn recent_rows(bookmarks: &[NetworkBookmark], session: &[String]) -> 
         }
     }
     rows
+}
+
+/// What a click on a server of the list does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// A saved server connects, with its saved password.
+    Connect,
+    /// A server of this session fills the form.
+    Fill,
+}
+
+/// What clicking `server` does.
+pub(crate) fn pick_for(server: &RecentServer) -> Pick {
+    if server.saved {
+        Pick::Connect
+    } else {
+        Pick::Fill
+    }
 }
 
 /// The dialog's body: the recent servers on the left, the form and the
@@ -348,7 +366,7 @@ pub(crate) fn render(
             "Domain or workgroup",
             "explorer-connect-domain",
             &state.domain,
-            None,
+            error_for(FormField::Domain),
         ));
     }
     if fields.user {
@@ -465,7 +483,7 @@ mod tests {
         assert_eq!((sftp.host_label, sftp.folder), ("Host", Some("Folder")));
 
         let smb = layout(Protocol::Smb, false);
-        assert!(smb.share && smb.domain && smb.user && !smb.port);
+        assert!(smb.share && smb.domain && smb.user && smb.port);
 
         let dav = layout(Protocol::Davs, false);
         assert!(dav.port && dav.user && !dav.share);
@@ -473,7 +491,7 @@ mod tests {
 
         let cloud = layout(Protocol::Nextcloud, false);
         assert_eq!(cloud.host_label, "Server");
-        assert!(cloud.derived && cloud.app_hint && cloud.user && !cloud.port);
+        assert!(cloud.derived && cloud.app_hint && cloud.user && cloud.port);
         assert_eq!(cloud.folder, None);
     }
 
@@ -488,6 +506,15 @@ mod tests {
         }
         let sftp = layout(Protocol::Sftp, true);
         assert!(sftp.user && sftp.password, "sftp has no anonymous box");
+    }
+
+    #[test]
+    fn a_saved_server_connects_and_a_session_one_fills_the_form() {
+        let rows = recent_rows(&[saved("sftp://ana@h/srv", None)], &["ftp://x/".to_owned()]);
+        assert_eq!(
+            rows.iter().map(pick_for).collect::<Vec<_>>(),
+            [Pick::Connect, Pick::Fill]
+        );
     }
 
     #[test]

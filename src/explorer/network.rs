@@ -53,7 +53,7 @@ use gpui::{AppContext as _, Context, Entity, Pixels, Point, Window};
 use secrecy::SecretString;
 
 use super::actions::MenuOn;
-use super::connect_form::{RecentServer, keyring_note, placeholders, recent_rows};
+use super::connect_form::{Pick, RecentServer, keyring_note, pick_for, placeholders, recent_rows};
 use super::devices::MISSING_GIO_UNLOCK;
 use super::menu_tree::Shown;
 use super::ops::{
@@ -89,6 +89,10 @@ pub(crate) struct ConnectDialog {
     /// "Connect as guest" or "Anonymous".
     pub(crate) anonymous: bool,
     pub(crate) remember: bool,
+    /// The person ticked or unticked Remember password themselves.
+    pub(crate) remember_touched: bool,
+    /// The saved server whose keyring entry was looked up for the form.
+    pub(crate) looked_up: Option<Box<ServerUri>>,
     pub(crate) reveal: bool,
     /// Why the form was refused, under its field.
     pub(crate) error: Option<FormError>,
@@ -191,10 +195,66 @@ pub(crate) fn save_plan(
 ) -> SavePlan {
     let (yes, no) = (remember == Remember::Yes, remember == Remember::No);
     SavePlan {
-        add_bookmark: yes && !bookmarks.iter().any(|bookmark| bookmark.uri == *uri),
+        add_bookmark: yes && !bookmarks.iter().any(|bookmark| bookmark.uri.same_as(uri)),
         set_password: yes && has_password,
         forget_password: no && account_saved(bookmarks, uri),
     }
+}
+
+/// What Remember password means for a connect from the form. A server is
+/// only forgotten by an explicit untick: a box that was never touched (it
+/// starts unticked unless a saved password was found) changes nothing.
+pub(crate) fn remember_choice(
+    has_account: bool,
+    keyring_usable: bool,
+    ticked: bool,
+    touched: bool,
+) -> Remember {
+    match (has_account, ticked && keyring_usable, touched && !ticked) {
+        (false, ..) => Remember::Unchanged,
+        (true, true, _) => Remember::Yes,
+        (true, false, true) => Remember::No,
+        (true, false, false) => Remember::Unchanged,
+    }
+}
+
+/// The notice after a connect with Remember password ticked, when the saved
+/// server is not what the person might expect. Never holds a password.
+pub(crate) fn save_notice(
+    label: &str,
+    remember: Remember,
+    plan: &SavePlan,
+    typed_given: bool,
+    delivered: bool,
+    already_mounted: bool,
+) -> Option<String> {
+    if remember != Remember::Yes {
+        return None;
+    }
+    if already_mounted {
+        // The mounted server was not asked for a password: nothing to store.
+        return (plan.add_bookmark || typed_given)
+            .then(|| format!("Already connected: {label} was saved without its password."));
+    }
+    (typed_given && !delivered).then(|| {
+        format!("Saved {label}. The server did not ask for a password, so none was stored.")
+    })
+}
+
+/// Whether a connect reads the keyring before mounting: a saved server and
+/// no password typed.
+pub(crate) fn needs_lookup(typed: bool, bookmarks: &[NetworkBookmark], uri: &ServerUri) -> bool {
+    !typed && bookmarks.iter().any(|bookmark| bookmark.uri.same_as(uri))
+}
+
+/// What a finished connect saves or forgets.
+struct Saving {
+    uri: ServerUri,
+    remember: Remember,
+    /// The password gio received for the account, if it asked for one.
+    delivered: Option<SecretString>,
+    typed_given: bool,
+    already_mounted: bool,
 }
 
 /// The keyring of the window: probed once, off the UI thread.
@@ -258,9 +318,8 @@ struct Attempt {
     /// Which prompt gets a password without asking.
     policy: PasswordPolicy,
     remember: Remember,
-    /// The password to save when the mount succeeds and `remember` is
-    /// [`Remember::Yes`]: the typed one, or the one the person gave gio.
-    to_save: Option<SecretString>,
+    /// A password was typed in the form (it may never be asked for).
+    typed_given: bool,
     /// Where the mounted folder opens once the attempt succeeds: a new
     /// background tab when the command came from a Shift+right-click menu.
     shown: Shown,
@@ -298,6 +357,29 @@ pub(crate) struct NetworkHub {
     /// A connect waiting for the saved password to be read: its id and label.
     pending: Option<(u64, String)>,
     next_pending: u64,
+}
+
+impl NetworkHub {
+    /// A connect starts waiting for the keyring; its id.
+    fn begin_pending(&mut self, label: String) -> u64 {
+        self.next_pending += 1;
+        self.pending = Some((self.next_pending, label));
+        self.next_pending
+    }
+
+    /// The keyring answered for connect `id`: whether it is still wanted.
+    fn finish_pending(&mut self, id: u64) -> bool {
+        let wanted = self.pending.as_ref().map(|(pending, _)| *pending) == Some(id);
+        if wanted {
+            self.pending = None;
+        }
+        wanted
+    }
+
+    /// Cancels the connect waiting for the keyring; its label.
+    fn cancel_pending(&mut self) -> Option<String> {
+        self.pending.take().map(|(_, label)| label)
+    }
 }
 
 impl NetworkHub {
@@ -422,7 +504,9 @@ impl Explorer {
                 if current && matches!(event, InputEvent::PressEnter { .. }) {
                     this.confirm_dialog(window, cx);
                 } else if current && matches!(event, InputEvent::Change) {
-                    // The address preview follows what is typed.
+                    // The address preview follows what is typed, and a form
+                    // that matches a saved server looks for its password.
+                    this.connect_form_changed(window, cx);
                     cx.notify();
                 }
             },
@@ -501,6 +585,8 @@ impl Explorer {
             protocol,
             anonymous: false,
             remember: false,
+            remember_touched: false,
+            looked_up: None,
             reveal: false,
             error: None,
             recent: recent_rows(&self.network.bookmarks, &self.network.recent),
@@ -569,7 +655,10 @@ impl Explorer {
     ) {
         self.update_connect(|state| match flag {
             ConnectFlag::Anonymous => state.anonymous = value,
-            ConnectFlag::Remember => state.remember = value,
+            ConnectFlag::Remember => {
+                state.remember = value;
+                state.remember_touched = true;
+            }
         });
         cx.notify();
     }
@@ -642,7 +731,7 @@ impl Explorer {
         let Some(server) = dialog.recent.get(index).cloned() else {
             return;
         };
-        if server.saved {
+        if pick_for(&server) == Pick::Connect {
             self.dialogs.close();
             self.dialog_closed(window, cx);
             return self.connect_to(&server.uri, server.title.as_deref(), window, cx);
@@ -666,6 +755,7 @@ impl Explorer {
                     FormField::Port => &dialog.port,
                     FormField::Share => &dialog.share,
                     FormField::User => &dialog.user,
+                    FormField::Domain => &dialog.domain,
                 };
                 field.update(cx, |input, cx| input.focus(window, cx));
                 self.update_connect(|state| state.error = Some(error));
@@ -681,11 +771,12 @@ impl Explorer {
             .password
             .update(cx, |input, cx| input.set_value("", window, cx));
         let (enabled, _) = keyring_note(self.network.keyring.available());
-        let remember = match (account.remember, dialog.remember && enabled) {
-            (false, _) => Remember::Unchanged,
-            (true, true) => Remember::Yes,
-            (true, false) => Remember::No,
-        };
+        let remember = remember_choice(
+            account.remember,
+            enabled,
+            dialog.remember,
+            dialog.remember_touched,
+        );
         self.dialogs.close();
         self.dialog_closed(window, cx);
         let request = ConnectRequest {
@@ -755,22 +846,26 @@ impl Explorer {
             .as_ref()
             .and_then(|places| mounted_path(&places.volumes, gvfs_root_from_env().as_deref(), &uri))
         {
+            // Already mounted: nothing was asked, so no password is stored,
+            // but Remember password still saves the server or forgets it.
+            let typed_given = request.typed.is_some();
+            let saving = Saving {
+                uri,
+                remember: request.remember,
+                delivered: None,
+                typed_given,
+                already_mounted: true,
+            };
+            self.save_server(saving, window, cx);
             self.show_location(Location::Directory(path), request.shown, window, cx);
             return;
         }
-        let saved = self
-            .network
-            .bookmarks
-            .iter()
-            .any(|bookmark| bookmark.uri == uri);
-        if request.typed.is_some() || !saved {
+        if !needs_lookup(request.typed.is_some(), &self.network.bookmarks, &uri) {
             return self.start_connect(request, None, window, cx);
         }
         // A saved server: its password is read before the mount starts.
-        self.network.next_pending += 1;
-        let id = self.network.next_pending;
         let label = uri.label(request.title.as_deref());
-        self.network.pending = Some((id, label.clone()));
+        let id = self.network.begin_pending(label.clone());
         self.say(
             Severity::Info,
             format!("Connecting to {label}\u{2026}"),
@@ -788,10 +883,9 @@ impl Explorer {
             let (store, stored) = lookup.await;
             if let Err(closed) = this.update_in(cx, |this, window, cx| {
                 this.network.keyring = Keyring::Ready(store);
-                if this.network.pending.as_ref().map(|(pending, _)| *pending) != Some(id) {
+                if !this.network.finish_pending(id) {
                     return;
                 }
-                this.network.pending = None;
                 let stored = match stored {
                     Ok(stored) => stored,
                     Err(error) => {
@@ -832,9 +926,9 @@ impl Explorer {
                 self.network.attempt = Some(Attempt {
                     goal: Goal::Connect(uri),
                     label: label.clone(),
-                    policy: PasswordPolicy::new(typed.clone(), stored),
+                    typed_given: typed.is_some(),
+                    policy: PasswordPolicy::new(typed, stored),
                     remember,
-                    to_save: typed,
                     shown,
                     session,
                 });
@@ -855,6 +949,66 @@ impl Explorer {
         }
     }
 
+    /// The form changed: when it describes a saved server whose password is
+    /// in the keyring, Remember password starts ticked (unless the person
+    /// already touched it), so retyping a saved server does not forget it.
+    /// The keyring is read off the UI thread, once per matching server.
+    fn connect_form_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.current_connect() else {
+            return;
+        };
+        if dialog.remember || dialog.remember_touched {
+            return;
+        }
+        let Some(store) = self
+            .network
+            .keyring
+            .store()
+            .filter(|store| store.is_available())
+        else {
+            return;
+        };
+        let Ok(uri) = build_uri(&dialog.form(cx)) else {
+            return;
+        };
+        if !self
+            .network
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.uri.same_as(&uri))
+            || dialog
+                .looked_up
+                .as_ref()
+                .is_some_and(|known| known.same_as(&uri))
+        {
+            return;
+        }
+        let asked = uri.clone();
+        self.update_connect(|state| state.looked_up = Some(Box::new(asked)));
+        let lookup = cx
+            .background_executor()
+            .spawn(async move { stored_password(store.as_ref(), &uri).map(|found| (uri, found)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = lookup.await;
+            if let Err(closed) = this.update_in(cx, |this, _window, cx| {
+                let Ok((uri, Some(_))) = found else {
+                    return;
+                };
+                let Some(dialog) = this.current_connect() else {
+                    return;
+                };
+                let still = build_uri(&dialog.form(cx)).is_ok_and(|now| now.same_as(&uri));
+                if still && !dialog.remember_touched {
+                    this.update_connect(|state| state.remember = true);
+                    cx.notify();
+                }
+            }) {
+                log::debug!("the explorer closed before the keyring was read: {closed}");
+            }
+        })
+        .detach();
+    }
+
     /// Probes the keyring once, off the UI thread (the probe can take 5 s).
     pub(crate) fn probe_keyring(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !matches!(self.network.keyring, Keyring::Unprobed) {
@@ -866,8 +1020,9 @@ impl Explorer {
             .spawn(async { Arc::<dyn SecretStore>::from(create_secret_store()) });
         cx.spawn_in(window, async move |this, cx| {
             let store = probe.await;
-            if let Err(closed) = this.update_in(cx, |this, _window, cx| {
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
                 this.network.keyring = Keyring::Ready(store);
+                this.connect_form_changed(window, cx);
                 cx.notify();
             }) {
                 log::debug!("the explorer closed before the keyring was probed: {closed}");
@@ -879,15 +1034,26 @@ impl Explorer {
     /// After a successful mount: saves the server and its password, or
     /// forgets the password, as `remember` says. Off the UI thread; a failure
     /// is a notice, never holding the password.
-    fn save_server(
-        &mut self,
-        uri: ServerUri,
-        remember: Remember,
-        password: Option<SecretString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_server(&mut self, saving: Saving, window: &mut Window, cx: &mut Context<Self>) {
+        let Saving {
+            uri,
+            remember,
+            delivered: password,
+            typed_given,
+            already_mounted,
+        } = saving;
         let plan = save_plan(remember, &self.network.bookmarks, &uri, password.is_some());
+        let notice = save_notice(
+            &uri.label(None),
+            remember,
+            &plan,
+            typed_given,
+            password.is_some(),
+            already_mounted,
+        );
+        if let Some(text) = notice {
+            self.say(Severity::Info, text, window, cx);
+        }
         if !(plan.add_bookmark || plan.set_password || plan.forget_password) {
             return;
         }
@@ -1054,9 +1220,11 @@ impl Explorer {
         self.dialogs.close();
         self.dialog_closed(window, cx);
         if let Some(attempt) = self.network.attempt.as_mut() {
-            // What the person gave gio is what Remember password keeps.
-            if dialog.prompt.is_secret() && attempt.remember == Remember::Yes && !text.is_empty() {
-                attempt.to_save = Some(SecretString::from(text.clone()));
+            // What the person gave gio for the account is what Remember
+            // password keeps; a key passphrase never is.
+            if attempt.remember == Remember::Yes {
+                let answer = SecretString::from(text.clone());
+                attempt.policy.typed_answer(&dialog.prompt, &answer);
             }
             attempt
                 .session
@@ -1099,7 +1267,7 @@ impl Explorer {
         }
         let Some(attempt) = self.network.attempt.take() else {
             // A connect still reading the saved password: forget it.
-            if let Some((_, label)) = self.network.pending.take() {
+            if let Some(label) = self.network.cancel_pending() {
                 self.say(
                     Severity::Info,
                     format!("Cancelled connecting to {label}"),
@@ -1143,10 +1311,11 @@ impl Explorer {
             label,
             shown,
             remember,
-            to_save,
+            typed_given,
+            policy,
             ..
         } = &attempt;
-        let (shown, remember) = (*shown, *remember);
+        let (shown, remember, typed_given) = (*shown, *remember, *typed_given);
         match (outcome, goal) {
             (MountOutcome::Cancelled, _) => {}
             (MountOutcome::Failed(message), Goal::Connect(_)) => self.say(
@@ -1159,7 +1328,15 @@ impl Explorer {
                 self.unlock_failed(target, label, message, window, cx);
             }
             (MountOutcome::Mounted, Goal::Connect(uri)) => {
-                self.save_server(uri.clone(), remember, to_save.clone(), window, cx);
+                let delivered = policy.delivered().cloned();
+                let saving = Saving {
+                    uri: uri.clone(),
+                    remember,
+                    delivered,
+                    typed_given,
+                    already_mounted: false,
+                };
+                self.save_server(saving, window, cx);
                 self.open_mounted(uri, label, shown, window, cx);
             }
             (MountOutcome::Mounted, Goal::Unlock(target)) => {
@@ -1219,7 +1396,7 @@ impl Explorer {
                     // A passphrase is never kept: no policy, no saving.
                     policy: PasswordPolicy::default(),
                     remember: Remember::Unchanged,
-                    to_save: None,
+                    typed_given: false,
                     shown,
                     session,
                 });
@@ -1697,6 +1874,116 @@ mod tests {
         assert!(account_saved(&bookmarks, &uri("sftp://bob@h/b")));
         assert!(!account_saved(&bookmarks, &uri("ftp://bob@h/a")));
         assert!(!account_saved(&[], &uri("sftp://bob@h/a")));
+    }
+
+    #[test]
+    fn a_default_port_spelled_in_the_bookmark_is_the_same_server() {
+        let known = [saved("sftp://bob@h:22/srv")];
+        let plan = save_plan(Remember::Yes, &known, &uri("sftp://bob@h/srv"), true);
+        assert!(!plan.add_bookmark, "no duplicate line");
+        assert!(plan.set_password);
+        let other = save_plan(Remember::Yes, &known, &uri("sftp://bob@h:2222/srv"), true);
+        assert!(other.add_bookmark);
+        assert!(needs_lookup(false, &known, &uri("sftp://bob@h/srv")));
+        assert!(!needs_lookup(true, &known, &uri("sftp://bob@h/srv")));
+        assert!(!needs_lookup(false, &known, &uri("sftp://ann@h/srv")));
+    }
+
+    #[test]
+    fn remember_follows_the_box_but_only_an_untick_forgets() {
+        use Remember::{No, Unchanged, Yes};
+        // (account, keyring usable, ticked, touched)
+        assert_eq!(remember_choice(true, true, true, true), Yes);
+        assert_eq!(
+            remember_choice(true, true, true, false),
+            Yes,
+            "ticked by the lookup"
+        );
+        assert_eq!(
+            remember_choice(true, true, false, true),
+            No,
+            "an explicit untick"
+        );
+        assert_eq!(
+            remember_choice(true, true, false, false),
+            Unchanged,
+            "a box nobody touched forgets nothing"
+        );
+        assert_eq!(remember_choice(true, false, false, true), No);
+        assert_eq!(remember_choice(true, false, true, true), Unchanged);
+        assert_eq!(
+            remember_choice(false, true, true, true),
+            Unchanged,
+            "guest has no password"
+        );
+    }
+
+    #[test]
+    fn the_notices_say_what_was_and_was_not_saved() {
+        let add = SavePlan {
+            add_bookmark: true,
+            set_password: false,
+            forget_password: false,
+        };
+        let none = SavePlan {
+            add_bookmark: false,
+            set_password: false,
+            forget_password: false,
+        };
+        let notice = |remember, plan: &SavePlan, typed, delivered, mounted| {
+            save_notice("nas", remember, plan, typed, delivered, mounted)
+        };
+        assert_eq!(
+            notice(Remember::Yes, &add, true, false, false).as_deref(),
+            Some("Saved nas. The server did not ask for a password, so none was stored.")
+        );
+        assert_eq!(notice(Remember::Yes, &add, true, true, false), None);
+        assert_eq!(
+            notice(Remember::Yes, &add, false, false, false),
+            None,
+            "a key login"
+        );
+        assert_eq!(
+            notice(Remember::Yes, &add, false, false, true).as_deref(),
+            Some("Already connected: nas was saved without its password.")
+        );
+        assert_eq!(
+            notice(Remember::Yes, &none, false, false, true),
+            None,
+            "nothing changed"
+        );
+        assert_eq!(notice(Remember::No, &add, true, false, true), None);
+        assert_eq!(notice(Remember::Unchanged, &add, true, false, false), None);
+    }
+
+    #[test]
+    fn an_already_mounted_server_still_follows_remember() {
+        let known = [saved("sftp://bob@h/srv")];
+        let target = uri("sftp://bob@h/srv");
+        assert!(save_plan(Remember::No, &known, &target, false).forget_password);
+        let yes = save_plan(Remember::Yes, &[], &target, false);
+        assert!(
+            yes.add_bookmark && !yes.set_password,
+            "no password was checked"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_connect_that_waits_for_the_keyring_drops_it() {
+        let mut hub = NetworkHub::default();
+        assert_eq!(hub.connecting(), None);
+        let id = hub.begin_pending("nas".to_owned());
+        assert_eq!(hub.connecting(), Some("nas"));
+        assert_eq!(hub.status().as_deref(), Some("Connecting to nas\u{2026}"));
+        assert_eq!(hub.cancel_pending().as_deref(), Some("nas"));
+        assert_eq!(hub.connecting(), None);
+        assert!(
+            !hub.finish_pending(id),
+            "the late keyring answer is ignored"
+        );
+        let id = hub.begin_pending("nas".to_owned());
+        assert!(hub.finish_pending(id));
+        assert_eq!(hub.connecting(), None);
     }
 
     #[test]
