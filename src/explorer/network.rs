@@ -29,8 +29,8 @@
 //! the person can try again.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bolt::controls::{Dropdown, DropdownItem, DropdownSelectionChanged, InputEvent, InputState};
@@ -45,8 +45,8 @@ use fileflux::core::network::{
     spawn_mount, spawn_unlock, wait_for_mount,
 };
 use fileflux::core::password_store::{
-    Action, SecretStore, apply_to_keyring, create_secret_store, failure_notice, forget_password,
-    server_secret_key, stored_password,
+    Action, NoopSecretStore, SecretStore, apply_to_keyring, create_secret_store, failure_notice,
+    forget_password, server_secret_key, stored_password,
 };
 use fileflux::core::places::{Volume, gvfs_root_from_env};
 use gpui::{AppContext as _, Context, Entity, Pixels, Point, Window};
@@ -93,6 +93,8 @@ pub(crate) struct ConnectDialog {
     pub(crate) remember_touched: bool,
     /// The saved server whose keyring entry was looked up for the form.
     pub(crate) looked_up: Option<Box<ServerUri>>,
+    /// The saved server the lookup ticked Remember password for.
+    pub(crate) auto_ticked: Option<Box<ServerUri>>,
     pub(crate) reveal: bool,
     /// Why the form was refused, under its field.
     pub(crate) error: Option<FormError>,
@@ -238,7 +240,7 @@ pub(crate) fn save_notice(
     remember: Remember,
     plan: &SavePlan,
     typed_given: bool,
-    delivered: bool,
+    delivery: Delivery,
     already_mounted: bool,
 ) -> Option<String> {
     if remember != Remember::Yes {
@@ -249,9 +251,79 @@ pub(crate) fn save_notice(
         return (plan.add_bookmark || typed_given)
             .then(|| format!("Already connected: {label} was saved without its password."));
     }
-    (typed_given && !delivered).then(|| {
-        format!("Saved {label}. The server did not ask for a password, so none was stored.")
-    })
+    match delivery {
+        Delivery::Delivered => None,
+        Delivery::OtherUser => Some(format!(
+            "Saved {label}. You signed in as a different user than the one in the form, \
+             so the password was not stored."
+        )),
+        Delivery::NotAsked => typed_given.then(|| {
+            format!("Saved {label}. The server did not ask for a password, so none was stored.")
+        }),
+    }
+}
+
+/// What gio did with the password of the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// gio asked for the account's password and received one: it is kept.
+    Delivered,
+    /// gio never asked for it (a key login, cached authentication).
+    NotAsked,
+    /// gio's User prompt was answered with another user than the form's, so
+    /// the password belongs to another account and is not kept under this one.
+    OtherUser,
+}
+
+impl Delivery {
+    fn of(saving: &Saving) -> Self {
+        if saving.delivered.is_some() {
+            Self::Delivered
+        } else if saving.other_user {
+            Self::OtherUser
+        } else {
+            Self::NotAsked
+        }
+    }
+}
+
+/// What the form's Remember password box does after the form changed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RememberStep {
+    /// Untick the box: the lookup ticked it for another server.
+    pub(crate) untick: bool,
+    /// Read the keyring for the server the form describes now.
+    pub(crate) lookup: bool,
+}
+
+/// Decides what a change of the form does to Remember password. `remember`
+/// ticked and never `touched` means the lookup ticked it, for `auto_for`; the
+/// box follows the server of the form (never saving anything for another one
+/// unasked) and every newly matching saved server is looked up, `looked_up`
+/// being the last one that was.
+pub(crate) fn remember_step(
+    remember: bool,
+    touched: bool,
+    auto_for: Option<&ServerUri>,
+    looked_up: Option<&ServerUri>,
+    now: Option<&ServerUri>,
+    saved: bool,
+) -> RememberStep {
+    let none = RememberStep {
+        untick: false,
+        lookup: false,
+    };
+    if touched {
+        return none;
+    }
+    let same = |known: Option<&ServerUri>| matches!((known, now), (Some(known), Some(now)) if known.same_as(now));
+    if remember && same(auto_for) {
+        return none;
+    }
+    RememberStep {
+        untick: remember,
+        lookup: saved && now.is_some() && !same(looked_up),
+    }
 }
 
 /// Whether a connect reads the keyring before mounting: a saved server and
@@ -266,8 +338,88 @@ struct Saving {
     remember: Remember,
     /// The password gio received for the account, if it asked for one.
     delivered: Option<SecretString>,
+    /// gio was answered with another user than the form's.
+    other_user: bool,
     typed_given: bool,
     already_mounted: bool,
+}
+
+/// What the finished attempt saves, from what gio actually asked and received.
+fn saving_of(attempt: &Attempt, uri: &ServerUri, already_mounted: bool) -> Saving {
+    let delivered = attempt.policy.delivered_for(uri).cloned();
+    let other_user = delivered.is_none() && attempt.policy.delivered().is_some();
+    Saving {
+        uri: uri.clone(),
+        remember: attempt.remember,
+        delivered,
+        other_user,
+        typed_given: attempt.typed_given,
+        already_mounted,
+    }
+}
+
+/// Answers `prompt` from the typed or stored password when the policy says
+/// so; whether it did.
+fn auto_answer(attempt: &mut Attempt, prompt: &Prompt) -> bool {
+    let PromptReply::Use(password) = attempt.policy.reply(prompt) else {
+        return false;
+    };
+    attempt
+        .session
+        .control
+        .answer(Answer::Line(Secret::from_secret(&password)));
+    true
+}
+
+/// The one probe of the window's keyring, shared by everything that needs
+/// the store while it runs.
+#[derive(Default)]
+pub(crate) struct ProbeSlot {
+    store: Mutex<Option<Arc<dyn SecretStore>>>,
+    ready: Condvar,
+}
+
+/// The longest a background job waits for the probe; the probe itself is
+/// bound to 5 s, so this only covers a probe that died.
+const PROBE_WAIT: Duration = Duration::from_secs(30);
+
+impl ProbeSlot {
+    fn fill(&self, store: Arc<dyn SecretStore>) {
+        *self.store.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
+        self.ready.notify_all();
+    }
+
+    /// The probed store. Blocks: background threads only.
+    fn wait(&self) -> Arc<dyn SecretStore> {
+        self.wait_for(PROBE_WAIT)
+    }
+
+    fn wait_for(&self, limit: Duration) -> Arc<dyn SecretStore> {
+        let guard = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = self
+            .ready
+            .wait_timeout_while(guard, limit, |store| store.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.clone().unwrap_or_else(|| Arc::new(NoopSecretStore))
+    }
+}
+
+/// What a background job uses to reach the window's keyring.
+#[derive(Clone)]
+pub(crate) enum StoreHandle {
+    Ready(Arc<dyn SecretStore>),
+    Probing(Arc<ProbeSlot>),
+}
+
+impl StoreHandle {
+    /// The store, waiting for the probe when it still runs. Blocks:
+    /// background threads only.
+    fn wait(&self) -> Arc<dyn SecretStore> {
+        match self {
+            Self::Ready(store) => Arc::clone(store),
+            Self::Probing(slot) => slot.wait(),
+        }
+    }
 }
 
 /// The keyring of the window: probed once, off the UI thread.
@@ -275,7 +427,7 @@ struct Saving {
 pub(crate) enum Keyring {
     #[default]
     Unprobed,
-    Probing,
+    Probing(Arc<ProbeSlot>),
     Ready(Arc<dyn SecretStore>),
 }
 
@@ -283,7 +435,7 @@ impl std::fmt::Debug for Keyring {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Unprobed => "Keyring::Unprobed",
-            Self::Probing => "Keyring::Probing",
+            Self::Probing(_) => "Keyring::Probing",
             Self::Ready(_) => "Keyring::Ready",
         })
     }
@@ -304,12 +456,6 @@ impl Keyring {
             _ => None,
         }
     }
-}
-
-/// The store a background job uses: the probed one, or a probe of its own
-/// (the job is off the UI thread, so the probe may take its time).
-fn job_store(cached: Option<Arc<dyn SecretStore>>) -> Arc<dyn SecretStore> {
-    cached.unwrap_or_else(|| Arc::from(create_secret_store()))
 }
 
 /// A connect to start: the server, how it opens and what the form said
@@ -560,13 +706,13 @@ impl Explorer {
         }
         self.probe_keyring(window, cx);
         let protocol = Protocol::default();
-        let (host_hint, port_hint, folder_hint) = placeholders(protocol);
-        let host = self.connect_input(host_hint.to_owned(), false, window, cx);
-        let port = self.connect_input(port_hint, false, window, cx);
-        let share = self.connect_input("media".to_owned(), false, window, cx);
-        let path = self.connect_input(folder_hint.to_owned(), false, window, cx);
-        let domain = self.connect_input("WORKGROUP".to_owned(), false, window, cx);
-        let user = self.connect_input("ana".to_owned(), false, window, cx);
+        let hints = placeholders(protocol);
+        let host = self.connect_input(hints.host.to_owned(), false, window, cx);
+        let port = self.connect_input(hints.port, false, window, cx);
+        let share = self.connect_input(hints.share.to_owned(), false, window, cx);
+        let path = self.connect_input(hints.folder.to_owned(), false, window, cx);
+        let domain = self.connect_input(hints.domain.to_owned(), false, window, cx);
+        let user = self.connect_input(hints.user.to_owned(), false, window, cx);
         let password = self.connect_input(String::new(), true, window, cx);
         let items = Protocol::ALL
             .iter()
@@ -600,6 +746,7 @@ impl Explorer {
             remember: false,
             remember_touched: false,
             looked_up: None,
+            auto_ticked: None,
             reveal: false,
             error: None,
             recent: recent_rows(&self.network.bookmarks, &self.network.recent),
@@ -648,11 +795,11 @@ impl Explorer {
             state.error = None;
             state.anonymous &= protocol.anonymous_label().is_some();
         });
-        let (host, port, folder) = placeholders(protocol);
+        let hints = placeholders(protocol);
         for (input, hint) in [
-            (&dialog.host, host.to_owned()),
-            (&dialog.port, port),
-            (&dialog.path, folder.to_owned()),
+            (&dialog.host, hints.host.to_owned()),
+            (&dialog.port, hints.port),
+            (&dialog.path, hints.folder.to_owned()),
         ] {
             input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
         }
@@ -709,14 +856,14 @@ impl Explorer {
         dialog
             .menu
             .update(cx, |menu, cx| menu.set_selected_index(Some(index), cx));
-        let (host, port, folder) = placeholders(form.protocol);
+        let hints = placeholders(form.protocol);
         let values = [
-            (&dialog.host, &form.host, host.to_owned()),
-            (&dialog.port, &form.port, port),
-            (&dialog.share, &form.share, "media".to_owned()),
-            (&dialog.path, &form.path, folder.to_owned()),
-            (&dialog.domain, &form.domain, "WORKGROUP".to_owned()),
-            (&dialog.user, &form.user, "ana".to_owned()),
+            (&dialog.host, &form.host, hints.host.to_owned()),
+            (&dialog.port, &form.port, hints.port),
+            (&dialog.share, &form.share, hints.share.to_owned()),
+            (&dialog.path, &form.path, hints.folder.to_owned()),
+            (&dialog.domain, &form.domain, hints.domain.to_owned()),
+            (&dialog.user, &form.user, hints.user.to_owned()),
             (&dialog.password, &String::new(), String::new()),
         ];
         for (input, value, hint) in values {
@@ -866,6 +1013,7 @@ impl Explorer {
                 uri,
                 remember: request.remember,
                 delivered: None,
+                other_user: false,
                 typed_given,
                 already_mounted: true,
             };
@@ -886,16 +1034,14 @@ impl Explorer {
             cx,
         );
         cx.notify();
-        let cached = self.network.keyring.store();
+        let handle = self.store_handle(window, cx);
         let lookup = cx.background_executor().spawn(async move {
-            let store = job_store(cached);
-            let stored = stored_password(store.as_ref(), &uri);
-            (store, stored)
+            let store = handle.wait();
+            stored_password(store.as_ref(), &uri)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (store, stored) = lookup.await;
+            let stored = lookup.await;
             if let Err(closed) = this.update_in(cx, |this, window, cx| {
-                this.network.keyring = Keyring::Ready(store);
                 if !this.network.finish_pending(id) {
                     return;
                 }
@@ -962,17 +1108,40 @@ impl Explorer {
         }
     }
 
-    /// The form changed: when it describes a saved server whose password is
-    /// in the keyring, Remember password starts ticked (unless the person
-    /// already touched it), so retyping a saved server does not forget it.
-    /// The keyring is read off the UI thread, once per matching server.
+    /// The form changed: Remember password follows the server of the form
+    /// ([`remember_step`]). A saved server whose password is in the keyring
+    /// ticks it (read off the UI thread, once per newly matching server), so
+    /// retyping a saved server does not forget it; editing into another
+    /// server unticks what the lookup ticked.
     fn connect_form_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.current_connect() else {
             return;
         };
-        if dialog.remember || dialog.remember_touched {
-            return;
+        let now = build_uri(&dialog.form(cx)).ok();
+        let saved = now.as_ref().is_some_and(|uri| {
+            self.network
+                .bookmarks
+                .iter()
+                .any(|bookmark| bookmark.uri.same_as(uri))
+        });
+        let step = remember_step(
+            dialog.remember,
+            dialog.remember_touched,
+            dialog.auto_ticked.as_deref(),
+            dialog.looked_up.as_deref(),
+            now.as_ref(),
+            saved,
+        );
+        if step.untick {
+            self.update_connect(|state| {
+                state.remember = false;
+                state.auto_ticked = None;
+            });
+            cx.notify();
         }
+        let (Some(uri), true) = (now, step.lookup) else {
+            return;
+        };
         let Some(store) = self
             .network
             .keyring
@@ -981,21 +1150,6 @@ impl Explorer {
         else {
             return;
         };
-        let Ok(uri) = build_uri(&dialog.form(cx)) else {
-            return;
-        };
-        if !self
-            .network
-            .bookmarks
-            .iter()
-            .any(|bookmark| bookmark.uri.same_as(&uri))
-            || dialog
-                .looked_up
-                .as_ref()
-                .is_some_and(|known| known.same_as(&uri))
-        {
-            return;
-        }
         let asked = uri.clone();
         self.update_connect(|state| state.looked_up = Some(Box::new(asked)));
         let lookup = cx
@@ -1012,7 +1166,10 @@ impl Explorer {
                 };
                 let still = build_uri(&dialog.form(cx)).is_ok_and(|now| now.same_as(&uri));
                 if still && !dialog.remember_touched {
-                    this.update_connect(|state| state.remember = true);
+                    this.update_connect(|state| {
+                        state.remember = true;
+                        state.auto_ticked = Some(Box::new(uri));
+                    });
                     cx.notify();
                 }
             }) {
@@ -1024,13 +1181,27 @@ impl Explorer {
 
     /// Probes the keyring once, off the UI thread (the probe can take 5 s).
     pub(crate) fn probe_keyring(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !matches!(self.network.keyring, Keyring::Unprobed) {
-            return;
+        drop(self.store_handle(window, cx));
+    }
+
+    /// The window's one keyring store, for a background job: the probed
+    /// store, or the probe still running (the job waits for it on its own
+    /// thread, never the UI thread). The first call starts the probe, so a
+    /// store is never probed twice.
+    fn store_handle(&mut self, window: &Window, cx: &mut Context<Self>) -> StoreHandle {
+        match &self.network.keyring {
+            Keyring::Ready(store) => return StoreHandle::Ready(Arc::clone(store)),
+            Keyring::Probing(slot) => return StoreHandle::Probing(Arc::clone(slot)),
+            Keyring::Unprobed => {}
         }
-        self.network.keyring = Keyring::Probing;
-        let probe = cx
-            .background_executor()
-            .spawn(async { Arc::<dyn SecretStore>::from(create_secret_store()) });
+        let slot = Arc::new(ProbeSlot::default());
+        self.network.keyring = Keyring::Probing(Arc::clone(&slot));
+        let filling = Arc::clone(&slot);
+        let probe = cx.background_executor().spawn(async move {
+            let store = Arc::<dyn SecretStore>::from(create_secret_store());
+            filling.fill(Arc::clone(&store));
+            store
+        });
         cx.spawn_in(window, async move |this, cx| {
             let store = probe.await;
             if let Err(closed) = this.update_in(cx, |this, window, cx| {
@@ -1042,18 +1213,21 @@ impl Explorer {
             }
         })
         .detach();
+        StoreHandle::Probing(slot)
     }
 
     /// After a successful mount: saves the server and its password, or
     /// forgets the password, as `remember` says. Off the UI thread; a failure
     /// is a notice, never holding the password.
     fn save_server(&mut self, saving: Saving, window: &mut Window, cx: &mut Context<Self>) {
+        let delivery = Delivery::of(&saving);
         let Saving {
             uri,
             remember,
             delivered: password,
             typed_given,
             already_mounted,
+            ..
         } = saving;
         let plan = save_plan(remember, &self.network.bookmarks, &uri, password.is_some());
         let notice = save_notice(
@@ -1061,7 +1235,7 @@ impl Explorer {
             remember,
             &plan,
             typed_given,
-            password.is_some(),
+            delivery,
             already_mounted,
         );
         if let Some(text) = notice {
@@ -1071,18 +1245,18 @@ impl Explorer {
             return;
         }
         let file = self.bookmarks.path().map(Path::to_path_buf);
-        let cached = self.network.keyring.store();
+        let handle =
+            (plan.set_password || plan.forget_password).then(|| self.store_handle(window, cx));
         let label = uri.label(None);
         let job = cx.background_executor().spawn(async move {
             let added = match (&file, plan.add_bookmark) {
                 (Some(file), true) => Some(bookmarks::add_network(file, &uri, Some(&label))),
                 _ => None,
             };
-            let keyring = (plan.set_password || plan.forget_password).then(|| {
-                let store = job_store(cached);
+            let keyring = handle.map(|handle| {
+                let store = handle.wait();
                 let set = password.as_ref().filter(|_| plan.set_password);
-                let result = apply_to_keyring(store.as_ref(), &uri, set, plan.forget_password);
-                (store, result)
+                apply_to_keyring(store.as_ref(), &uri, set, plan.forget_password)
             });
             (added, keyring)
         });
@@ -1094,12 +1268,9 @@ impl Explorer {
                     let text = format!("Could not save the server as a bookmark ({error})");
                     this.say(Severity::Error, text, window, cx);
                 }
-                if let Some((store, result)) = keyring {
-                    this.network.keyring = Keyring::Ready(store);
-                    if let Err((action, error)) = result {
-                        let text = failure_notice(action, &error);
-                        this.say(Severity::Error, text, window, cx);
-                    }
+                if let Some(Err((action, error))) = keyring {
+                    let text = failure_notice(action, &error);
+                    this.say(Severity::Error, text, window, cx);
                 }
                 this.attach_bookmark_watch();
                 this.reload_favorites(cx);
@@ -1133,12 +1304,8 @@ impl Explorer {
     /// asked again, goes to the person.
     fn on_mount_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(attempt) = self.network.attempt.as_mut()
-            && let PromptReply::Use(password) = attempt.policy.reply(&prompt)
+            && auto_answer(attempt, &prompt)
         {
-            attempt
-                .session
-                .control
-                .answer(Answer::Line(Secret::from_secret(&password)));
             return;
         }
         self.open_mount_prompt(prompt, window, cx);
@@ -1320,15 +1487,9 @@ impl Explorer {
         self.devices.working.remove(attempt.working_key());
         cx.notify();
         let Attempt {
-            goal,
-            label,
-            shown,
-            remember,
-            typed_given,
-            policy,
-            ..
+            goal, label, shown, ..
         } = &attempt;
-        let (shown, remember, typed_given) = (*shown, *remember, *typed_given);
+        let shown = *shown;
         match (outcome, goal) {
             (MountOutcome::Cancelled, _) => {}
             (MountOutcome::Failed(message), Goal::Connect(_)) => self.say(
@@ -1341,15 +1502,7 @@ impl Explorer {
                 self.unlock_failed(target, label, message, window, cx);
             }
             (MountOutcome::Mounted, Goal::Connect(uri)) => {
-                let delivered = policy.delivered().cloned();
-                let saving = Saving {
-                    uri: uri.clone(),
-                    remember,
-                    delivered,
-                    typed_given,
-                    already_mounted: false,
-                };
-                self.save_server(saving, window, cx);
+                self.save_server(saving_of(&attempt, uri, false), window, cx);
                 self.open_mounted(uri, label, shown, window, cx);
             }
             (MountOutcome::Mounted, Goal::Unlock(target)) => {
@@ -1595,25 +1748,21 @@ impl Explorer {
         let Some(file) = self.bookmarks.path().map(std::path::Path::to_path_buf) else {
             return;
         };
-        let cached = self.network.keyring.store();
+        let handle = forget.then(|| self.store_handle(window, cx));
         let write = cx.background_executor().spawn(async move {
             let written = bookmarks::remove_network(&file, &uri);
-            let forgotten = (written.is_ok() && forget).then(|| {
-                let store = job_store(cached);
-                let result = forget_password(store.as_ref(), &uri);
-                (store, result)
+            let forgotten = handle.filter(|_| written.is_ok()).map(|handle| {
+                let store = handle.wait();
+                forget_password(store.as_ref(), &uri)
             });
             (written, forgotten)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (written, forgotten) = write.await;
             if let Err(closed) = this.update_in(cx, |this, window, cx| {
-                if let Some((store, result)) = forgotten {
-                    this.network.keyring = Keyring::Ready(store);
-                    if let Err(error) = result {
-                        let text = failure_notice(Action::Forget, &error);
-                        this.say(Severity::Error, text, window, cx);
-                    }
+                if let Some(Err(error)) = forgotten {
+                    let text = failure_notice(Action::Forget, &error);
+                    this.say(Severity::Error, text, window, cx);
                 }
                 if let Err(error) = written {
                     log::warn!("the GTK bookmarks were not written: {error}");
@@ -1649,6 +1798,9 @@ fn unlock_failure_notice(label: &str, message: &str, open: bool) -> String {
 mod tests {
     use std::path::Path;
 
+    use std::time::Duration;
+
+    use fileflux::core::network::PasswordPolicy;
     use fileflux::core::places::VolumeKind;
 
     use super::*;
@@ -1962,30 +2114,45 @@ mod tests {
             set_password: false,
             forget_password: false,
         };
-        let notice = |remember, plan: &SavePlan, typed, delivered, mounted| {
-            save_notice("nas", remember, plan, typed, delivered, mounted)
+        let notice = |remember, plan: &SavePlan, typed, delivery, mounted| {
+            save_notice("nas", remember, plan, typed, delivery, mounted)
         };
         assert_eq!(
-            notice(Remember::Yes, &add, true, false, false).as_deref(),
+            notice(Remember::Yes, &add, true, Delivery::NotAsked, false).as_deref(),
             Some("Saved nas. The server did not ask for a password, so none was stored.")
         );
-        assert_eq!(notice(Remember::Yes, &add, true, true, false), None);
         assert_eq!(
-            notice(Remember::Yes, &add, false, false, false),
+            notice(Remember::Yes, &add, true, Delivery::Delivered, false),
+            None
+        );
+        assert_eq!(
+            notice(Remember::Yes, &add, false, Delivery::NotAsked, false),
             None,
             "a key login"
         );
         assert_eq!(
-            notice(Remember::Yes, &add, false, false, true).as_deref(),
+            notice(Remember::Yes, &add, true, Delivery::OtherUser, false).as_deref(),
+            Some(
+                "Saved nas. You signed in as a different user than the one in the form, \
+                 so the password was not stored."
+            )
+        );
+        assert_eq!(
+            notice(Remember::Yes, &add, false, Delivery::NotAsked, true).as_deref(),
             Some("Already connected: nas was saved without its password.")
         );
         assert_eq!(
-            notice(Remember::Yes, &none, false, false, true),
-            None,
-            "nothing changed"
+            notice(Remember::Yes, &none, false, Delivery::NotAsked, true),
+            None
         );
-        assert_eq!(notice(Remember::No, &add, true, false, true), None);
-        assert_eq!(notice(Remember::Unchanged, &add, true, false, false), None);
+        assert_eq!(
+            notice(Remember::No, &add, true, Delivery::NotAsked, true),
+            None
+        );
+        assert_eq!(
+            notice(Remember::Unchanged, &add, true, Delivery::NotAsked, false),
+            None
+        );
     }
 
     #[test]
@@ -2016,6 +2183,283 @@ mod tests {
         let id = hub.begin_pending("nas".to_owned());
         assert!(hub.finish_pending(id));
         assert_eq!(hub.connecting(), None);
+    }
+
+    fn server(text: &str) -> ServerUri {
+        uri(text)
+    }
+
+    #[test]
+    fn editing_to_another_server_unticks_what_the_lookup_ticked() {
+        let a = server("sftp://bob@h/srv");
+        let b = server("sftp://ann@h/srv");
+        let step =
+            |remember,
+             touched,
+             auto: Option<&ServerUri>,
+             looked: Option<&ServerUri>,
+             now: Option<&ServerUri>,
+             saved| { remember_step(remember, touched, auto, looked, now, saved) };
+        let none = RememberStep {
+            untick: false,
+            lookup: false,
+        };
+        // The lookup ticked it for a: the same server keeps it.
+        assert_eq!(step(true, false, Some(&a), Some(&a), Some(&a), true), none);
+        assert_eq!(
+            step(
+                true,
+                false,
+                Some(&a),
+                Some(&a),
+                Some(&server("sftp://bob@h:22/srv")),
+                true
+            ),
+            none
+        );
+        // Another server unticks it and looks that one up when it is saved.
+        assert_eq!(
+            step(true, false, Some(&a), Some(&a), Some(&b), true),
+            RememberStep {
+                untick: true,
+                lookup: true
+            }
+        );
+        assert_eq!(
+            step(true, false, Some(&a), Some(&a), Some(&b), false),
+            RememberStep {
+                untick: true,
+                lookup: false
+            }
+        );
+        assert_eq!(
+            step(true, false, Some(&a), Some(&a), None, true),
+            RememberStep {
+                untick: true,
+                lookup: false
+            },
+            "a form that is no address any more"
+        );
+        // A box the person touched is theirs.
+        assert_eq!(step(true, true, Some(&a), Some(&a), Some(&b), true), none);
+        assert_eq!(step(false, true, None, None, Some(&a), true), none);
+    }
+
+    #[test]
+    fn every_newly_matching_saved_server_is_looked_up_even_a_return_to_an_earlier_one() {
+        let a = server("sftp://bob@h/srv");
+        let b = server("sftp://ann@h/srv");
+        let lookup = RememberStep {
+            untick: false,
+            lookup: true,
+        };
+        let none = RememberStep {
+            untick: false,
+            lookup: false,
+        };
+        assert_eq!(
+            remember_step(false, false, None, None, Some(&a), true),
+            lookup
+        );
+        assert_eq!(
+            remember_step(false, false, None, Some(&a), Some(&a), true),
+            none,
+            "once"
+        );
+        assert_eq!(
+            remember_step(false, false, None, Some(&a), Some(&b), true),
+            lookup
+        );
+        assert_eq!(
+            remember_step(false, false, None, Some(&b), Some(&a), true),
+            lookup,
+            "back to a"
+        );
+        assert_eq!(
+            remember_step(false, false, None, None, Some(&a), false),
+            none,
+            "not saved"
+        );
+        assert_eq!(remember_step(false, false, None, None, None, true), none);
+    }
+
+    #[test]
+    fn a_probe_is_shared_by_every_job_that_waits_for_it() {
+        use fileflux::core::password_store::NoopSecretStore;
+        let slot = Arc::new(ProbeSlot::default());
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let slot = Arc::clone(&slot);
+                std::thread::spawn(move || slot.wait())
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let store: Arc<dyn SecretStore> = Arc::new(NoopSecretStore);
+        slot.fill(Arc::clone(&store));
+        for waiter in waiters {
+            let got = waiter.join().expect("the waiter ends");
+            assert!(Arc::ptr_eq(&got, &store), "one store per window");
+        }
+        assert!(
+            Arc::ptr_eq(&slot.wait(), &store),
+            "later jobs get it at once"
+        );
+    }
+
+    #[test]
+    fn a_probe_that_never_answers_gives_no_keyring_instead_of_hanging() {
+        let slot = ProbeSlot::default();
+        let got = slot.wait_for(std::time::Duration::from_millis(20));
+        assert!(!got.is_available());
+    }
+
+    /// A fake gio that asks for the given prompts (a `User: ` and a
+    /// `Password: ` line, or nothing) and mounts.
+    fn fake_gio(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = dir.join("gio");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script is written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("script is executable");
+        path
+    }
+
+    fn attempt(gio: &Path, target: &ServerUri, typed: Option<&str>) -> Attempt {
+        let session = (0..100)
+            .find_map(|_| match spawn_mount(gio, target) {
+                Ok(session) => Some(session),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                }
+            })
+            .expect("gio starts");
+        let typed = typed.map(|text| SecretString::from(text.to_owned()));
+        Attempt {
+            goal: Goal::Connect(target.clone()),
+            label: target.label(None),
+            typed_given: typed.is_some(),
+            policy: PasswordPolicy::new(typed, None),
+            remember: Remember::Yes,
+            shown: Shown::Here,
+            session,
+        }
+    }
+
+    /// Plays the explorer's tick: automatic answers first, then `typed`
+    /// answers what the person would be asked.
+    fn run(attempt: &mut Attempt, typed: &dyn Fn(&Prompt) -> &'static str) -> MountOutcome {
+        loop {
+            let event = attempt
+                .session
+                .events
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the runner reports in time");
+            match event {
+                MountEvent::Prompt(prompt) => {
+                    if auto_answer(attempt, &prompt) {
+                        continue;
+                    }
+                    let answer = typed(&prompt);
+                    attempt
+                        .policy
+                        .typed_answer(&prompt, &SecretString::from(answer.to_owned()));
+                    attempt
+                        .session
+                        .control
+                        .answer(Answer::Line(Secret::new(answer)));
+                }
+                MountEvent::Done(outcome) => return outcome,
+            }
+        }
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fileflux-explorer-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("scratch directory is created");
+        dir
+    }
+
+    #[test]
+    fn a_typed_password_is_not_saved_when_gio_never_asks_for_one() {
+        let dir = scratch_dir("never-asked");
+        let gio = fake_gio(&dir, "exit 0");
+        let target = server("sftp://bob@h/srv");
+        let mut attempt = attempt(&gio, &target, Some("typed-pw"));
+        assert_eq!(run(&mut attempt, &|_| ""), MountOutcome::Mounted);
+        let saving = saving_of(&attempt, &target, false);
+        assert!(saving.typed_given && saving.delivered.is_none() && !saving.other_user);
+        let plan = save_plan(saving.remember, &[], &target, saving.delivered.is_some());
+        assert_eq!(
+            plan,
+            SavePlan {
+                add_bookmark: true,
+                set_password: false,
+                forget_password: false
+            },
+            "the server is saved, the password is not"
+        );
+        let notice = save_notice(
+            "h/srv",
+            saving.remember,
+            &plan,
+            saving.typed_given,
+            Delivery::of(&saving),
+            false,
+        );
+        assert_eq!(
+            notice.as_deref(),
+            Some("Saved h/srv. The server did not ask for a password, so none was stored.")
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_typed_password_gio_asks_for_is_saved_after_the_mount() {
+        let dir = scratch_dir("asked");
+        let gio = fake_gio(&dir, "printf 'Password: '\nread pass\nexit 0");
+        let target = server("sftp://bob@h/srv");
+        let mut attempt = attempt(&gio, &target, Some("typed-pw"));
+        assert_eq!(run(&mut attempt, &|_| ""), MountOutcome::Mounted);
+        let saving = saving_of(&attempt, &target, false);
+        assert_eq!(
+            saving
+                .delivered
+                .as_ref()
+                .map(secrecy::ExposeSecret::expose_secret),
+            Some("typed-pw")
+        );
+        assert!(save_plan(saving.remember, &[], &target, true).set_password);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_password_for_another_user_than_the_form_is_not_saved() {
+        let dir = scratch_dir("other-user");
+        let gio = fake_gio(
+            &dir,
+            "printf 'User: '\nread user\nprintf 'Password: '\nread pass\nexit 0",
+        );
+        let target = server("sftp://h/srv");
+        let mut attempt = attempt(&gio, &target, None);
+        let answers = |prompt: &Prompt| match prompt.kind() {
+            Some(fileflux::core::network::PromptKind::User) => "ann",
+            _ => "ann-pw",
+        };
+        assert_eq!(run(&mut attempt, &answers), MountOutcome::Mounted);
+        let saving = saving_of(&attempt, &target, false);
+        assert!(saving.delivered.is_none() && saving.other_user);
+        assert!(!save_plan(saving.remember, &[], &target, false).set_password);
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[test]

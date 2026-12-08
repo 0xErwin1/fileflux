@@ -1560,11 +1560,53 @@ fn gios_account_password_prompt_after_a_message_is_recognised() {
 }
 
 #[test]
-fn a_typed_password_gio_never_asked_for_is_not_delivered() {
-    let scratch = Scratch::new("never-asked");
-    let gio = scratch.gio("exit 0");
-    let session = start(&gio, &uri("sftp://example.com/"));
-    let policy = PasswordPolicy::new(Some(secret("typed")), None);
-    assert_eq!(done(&session), MountOutcome::Mounted);
-    assert!(policy.delivered().is_none());
+fn a_port_after_a_bracketed_ipv6_host_says_where_it_goes() {
+    for host in ["[::1]:22", "[fe80::1]:2222"] {
+        let error = build_uri(&form(Protocol::Sftp, host)).expect_err("refused");
+        assert_eq!(error.field, FormField::Host, "{host}");
+        assert_eq!(error.message, "Put the port in the Port field", "{host}");
+    }
+    assert_eq!(built(&form(Protocol::Sftp, "[::1]")), "sftp://[::1]/");
+}
+
+fn user_prompt() -> Prompt {
+    text_prompt(PromptKind::User, "User")
+}
+
+#[test]
+fn a_password_is_for_the_form_user_unless_gio_was_answered_with_another() {
+    let target = uri("sftp://bob@h/");
+    let mut same = PasswordPolicy::new(Some(secret("pw")), None);
+    assert!(matches!(
+        same.reply(&password_prompt()),
+        PromptReply::Use(_)
+    ));
+    assert!(same.delivered_for(&target).is_some());
+
+    let mut other = PasswordPolicy::new(None, None);
+    other.typed_answer(&user_prompt(), &secret("ann"));
+    other.typed_answer(&password_prompt(), &secret("pw"));
+    assert!(other.delivered().is_some());
+    assert!(
+        other.delivered_for(&target).is_none(),
+        "ann's password is not bob's"
+    );
+
+    let mut same_user = PasswordPolicy::new(None, None);
+    same_user.typed_answer(&user_prompt(), &secret("bob"));
+    same_user.typed_answer(&password_prompt(), &secret("pw"));
+    assert!(same_user.delivered_for(&target).is_some());
+}
+
+#[test]
+fn a_user_typed_for_a_form_without_one_is_a_different_account() {
+    let mut policy = PasswordPolicy::new(None, None);
+    policy.typed_answer(&user_prompt(), &secret("ann"));
+    policy.typed_answer(&password_prompt(), &secret("pw"));
+    assert!(policy.delivered_for(&uri("sftp://h/")).is_none());
+    assert!(policy.delivered_for(&uri("sftp://ann@h/")).is_some());
+    let mut smb = PasswordPolicy::new(None, None);
+    smb.typed_answer(&user_prompt(), &secret("ana"));
+    smb.typed_answer(&password_prompt(), &secret("pw"));
+    assert!(smb.delivered_for(&uri("smb://HOME;ana@nas/m")).is_some());
 }

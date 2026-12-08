@@ -488,6 +488,13 @@ fn form_host(form: &ServerForm) -> Result<String, FormError> {
             "Enter only the host name, without a protocol, user or path",
         ));
     }
+    if let Some((_, after)) = host.strip_prefix('[').and_then(|rest| rest.split_once(']'))
+        && after
+            .strip_prefix(':')
+            .is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(refuse(FormField::Host, "Put the port in the Port field"));
+    }
     if host.starts_with('[') || !host.contains(':') {
         return Ok(host.to_owned());
     }
@@ -693,6 +700,8 @@ pub enum PromptReply {
 pub struct PasswordPolicy {
     first: Option<SecretString>,
     delivered: Option<SecretString>,
+    /// The user the person answered gio's User prompt with.
+    answered_user: Option<String>,
 }
 
 impl PasswordPolicy {
@@ -703,6 +712,7 @@ impl PasswordPolicy {
         Self {
             first: typed.filter(usable).or_else(|| stored.filter(usable)),
             delivered: None,
+            answered_user: None,
         }
     }
 
@@ -722,6 +732,10 @@ impl PasswordPolicy {
 
     /// The person answered `prompt` with `answer`.
     pub fn typed_answer(&mut self, prompt: &Prompt, answer: &SecretString) {
+        if prompt.kind() == Some(PromptKind::User) {
+            let user = answer.expose_secret().trim();
+            self.answered_user = (!user.is_empty()).then(|| user.to_owned());
+        }
         if prompt.is_account_password() && !answer.expose_secret().is_empty() {
             self.delivered = Some(answer.clone());
         }
@@ -732,6 +746,19 @@ impl PasswordPolicy {
     #[must_use]
     pub fn delivered(&self) -> Option<&SecretString> {
         self.delivered.as_ref()
+    }
+
+    /// [`Self::delivered`], only when it is the password of `uri`'s account:
+    /// when gio's own User prompt was answered with a user other than the
+    /// one `uri` names, the password belongs to that other account and is not
+    /// handed out (it would be saved under the wrong key).
+    #[must_use]
+    pub fn delivered_for(&self, uri: &ServerUri) -> Option<&SecretString> {
+        let password = self.delivered.as_ref()?;
+        match &self.answered_user {
+            Some(answered) if *answered != ServerForm::from_uri(uri).user => None,
+            _ => Some(password),
+        }
     }
 }
 

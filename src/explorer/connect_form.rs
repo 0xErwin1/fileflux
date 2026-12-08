@@ -33,7 +33,6 @@ const APP_HINT: &str = "With two-factor authentication on, create an app passwor
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FormLayout {
     pub(crate) host_label: &'static str,
-    pub(crate) port: bool,
     pub(crate) share: bool,
     pub(crate) folder: Option<&'static str>,
     /// The Nextcloud path, derived from the user.
@@ -56,7 +55,6 @@ pub(crate) fn layout(protocol: Protocol, guest: bool) -> FormLayout {
         } else {
             "Host"
         },
-        port: true,
         share: protocol == Protocol::Smb,
         folder: match protocol {
             Protocol::Nextcloud => None,
@@ -73,23 +71,38 @@ pub(crate) fn layout(protocol: Protocol, guest: bool) -> FormLayout {
     }
 }
 
-/// The greyed examples of the host, port and folder fields.
-pub(crate) fn placeholders(protocol: Protocol) -> (&'static str, String, &'static str) {
-    let host = match protocol {
-        Protocol::Smb | Protocol::Dav => "nas.local",
-        Protocol::Davs | Protocol::Nextcloud => "cloud.example.org",
-        _ => "files.example.org",
-    };
-    let port = protocol
-        .default_port()
-        .map_or_else(|| "Optional".to_owned(), |port| port.to_string());
-    let folder = match protocol {
-        Protocol::Smb => "photos/2026",
-        Protocol::Dav | Protocol::Davs => "/remote.php/dav/files/ana/",
-        Protocol::Ftp | Protocol::Ftps => "/pub",
-        _ => "/home/ana",
-    };
-    (host, port, folder)
+/// The greyed examples of every field: the one place they are written.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Placeholders {
+    pub(crate) host: &'static str,
+    pub(crate) port: String,
+    pub(crate) share: &'static str,
+    pub(crate) folder: &'static str,
+    pub(crate) domain: &'static str,
+    pub(crate) user: &'static str,
+}
+
+/// The examples for `protocol`.
+pub(crate) fn placeholders(protocol: Protocol) -> Placeholders {
+    Placeholders {
+        host: match protocol {
+            Protocol::Smb | Protocol::Dav => "nas.local",
+            Protocol::Davs | Protocol::Nextcloud => "cloud.example.org",
+            _ => "files.example.org",
+        },
+        port: protocol
+            .default_port()
+            .map_or_else(|| "Optional".to_owned(), |port| port.to_string()),
+        share: "media",
+        folder: match protocol {
+            Protocol::Smb => "photos/2026",
+            Protocol::Dav | Protocol::Davs => "/remote.php/dav/files/ana/",
+            Protocol::Ftp | Protocol::Ftps => "/pub",
+            _ => "/home/ana",
+        },
+        domain: "WORKGROUP",
+        user: "ana",
+    }
 }
 
 /// Whether Remember password can be checked, and the caption under it.
@@ -130,7 +143,7 @@ pub(crate) fn recent_rows(bookmarks: &[NetworkBookmark], session: &[String]) -> 
         .collect();
     for text in session {
         if let Ok(uri) = ServerUri::parse(text)
-            && !rows.iter().any(|row| row.uri == uri)
+            && !rows.iter().any(|row| row.uri.same_as(&uri))
         {
             rows.push(RecentServer {
                 uri,
@@ -318,14 +331,12 @@ pub(crate) fn render(
             &state.host,
             error_for(FormField::Host),
         ));
-    if fields.port {
-        right = right.child(field(
-            "Port",
-            "explorer-connect-port",
-            &state.port,
-            error_for(FormField::Port),
-        ));
-    }
+    right = right.child(field(
+        "Port",
+        "explorer-connect-port",
+        &state.port,
+        error_for(FormField::Port),
+    ));
     if fields.share {
         right = right.child(field(
             "Share",
@@ -478,20 +489,20 @@ mod tests {
     #[test]
     fn each_protocol_shows_its_own_fields() {
         let sftp = layout(Protocol::Sftp, false);
-        assert!(sftp.port && sftp.user && sftp.password && sftp.ssh_hint);
+        assert!(sftp.user && sftp.password && sftp.ssh_hint);
         assert!(!sftp.share && !sftp.domain && !sftp.app_hint);
         assert_eq!((sftp.host_label, sftp.folder), ("Host", Some("Folder")));
 
         let smb = layout(Protocol::Smb, false);
-        assert!(smb.share && smb.domain && smb.user && smb.port);
+        assert!(smb.share && smb.domain && smb.user);
 
         let dav = layout(Protocol::Davs, false);
-        assert!(dav.port && dav.user && !dav.share);
+        assert!(dav.user && !dav.share);
         assert_eq!(dav.folder, Some("Path"));
 
         let cloud = layout(Protocol::Nextcloud, false);
         assert_eq!(cloud.host_label, "Server");
-        assert!(cloud.derived && cloud.app_hint && cloud.user && cloud.port);
+        assert!(cloud.derived && cloud.app_hint && cloud.user);
         assert_eq!(cloud.folder, None);
     }
 
@@ -532,10 +543,23 @@ mod tests {
 
     #[test]
     fn placeholders_follow_the_protocol() {
-        assert_eq!(placeholders(Protocol::Sftp).1, "22");
-        assert_eq!(placeholders(Protocol::Ftp).1, "21");
-        assert_eq!(placeholders(Protocol::Smb).1, "Optional");
-        assert_eq!(placeholders(Protocol::Davs).1, "443");
+        assert_eq!(placeholders(Protocol::Sftp).port, "22");
+        assert_eq!(placeholders(Protocol::Ftp).port, "21");
+        assert_eq!(placeholders(Protocol::Smb).port, "Optional");
+        assert_eq!(placeholders(Protocol::Davs).port, "443");
+        let smb = placeholders(Protocol::Smb);
+        assert_eq!(
+            (smb.host, smb.share, smb.folder, smb.domain, smb.user),
+            ("nas.local", "media", "photos/2026", "WORKGROUP", "ana")
+        );
+    }
+
+    #[test]
+    fn a_session_server_spelled_with_its_default_port_is_the_saved_one() {
+        let bookmarks = [saved("sftp://ana@h:22/srv", None)];
+        let rows = recent_rows(&bookmarks, &["sftp://ana@h/srv".to_owned()]);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows.first().is_some_and(|row| row.saved));
     }
 
     #[test]
