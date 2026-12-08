@@ -1,0 +1,28 @@
+{
+  "title": "Connect to Server: per-protocol form with saved passwords",
+  "brief": "Replace the single-address Connect to Server modal with a form whose fields follow a protocol dropdown (SFTP, SMB, FTP, FTPS, WebDAV, WebDAV over HTTPS, Nextcloud/ownCloud), a masked password with an optional Remember password checkbox backed by the system keyring (with the no-keyring state), a live address preview that never contains the password, and inline validation. Three structures: stacked groups, two-pane with recent servers, and address-first. Drawn from design/system.md at the 1398x875 viewport; each artboard switches fields live (append ?keyring=none or ?keyring=ok to the artboard URL to flip the keyring state).",
+  "feature": "odd/tasks/connect-server-form.md",
+  "artboards": [
+    {
+      "file": "01-stacked-form.html",
+      "title": "Stacked form",
+      "tradeoff": "Closest to the current dialog and the simplest to implement and read top to bottom; the longest form (SMB and WebDAV scroll past ~620px on small windows) and recent addresses no longer fit, so they would move to the sidebar Network section",
+      "width": 1398,
+      "height": 875
+    },
+    {
+      "file": "02-two-pane-recent.html",
+      "title": "Two-pane with recent servers",
+      "tradeoff": "Keeps today's quick picks and makes reconnecting one click, with compact label-left rows; 760px is wider than the 480-560 modals and the protocol stays a dropdown as asked, since a vertical protocol list would hide that SMB/FTPS are variants. This one shows the no-keyring state (Remember password disabled and explained)",
+      "width": 1398,
+      "height": 875
+    },
+    {
+      "file": "03-address-first.html",
+      "title": "Address first, fields in sync",
+      "tradeoff": "Fastest for people who already hold a URL (a pasted password is moved out of the address) and the address doubles as the live preview; two columns make the form denser but the fields are secondary, so first-time users meet an address box before the protocol dropdown",
+      "width": 1398,
+      "height": 875
+    }
+  ]
+}

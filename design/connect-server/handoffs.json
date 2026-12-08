@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "02-two-pane-recent.html",
+  "handoffs": {
+    "02-two-pane-recent.html": {
+      "status": "sent",
+      "queued": false,
+      "sentAt": "2026-12-08T18:39:09.833Z",
+      "startedAt": null,
+      "implementedAt": null,
+      "feature": "odd/tasks/connect-server-form.md"
+    }
+  }
+}
