@@ -5,6 +5,7 @@ pub(crate) mod archive;
 pub(crate) mod arrange;
 pub(crate) mod arrange_menu;
 pub(crate) mod clipboard;
+pub(crate) mod connect_form;
 pub(crate) mod custom_actions;
 pub(crate) mod desktop;
 pub(crate) mod devices;

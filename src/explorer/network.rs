@@ -33,15 +33,16 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use bolt::controls::{InputEvent, InputState};
+use bolt::controls::{Dropdown, DropdownItem, DropdownSelectionChanged, InputEvent, InputState};
 use fileflux::core::Location;
 use fileflux::core::bookmarks::{self, NetworkBookmark};
 use fileflux::core::devices::{
     UnlockTarget, devices, is_unlocked, list_blocks, unlock_target, wait_for_unlocked_mount,
 };
 use fileflux::core::network::{
-    Answer, MountEvent, MountOutcome, MountSession, PasswordPolicy, Prompt, PromptReply, Secret,
-    ServerUri, mount_target, mounted_name, spawn_mount, spawn_unlock, wait_for_mount,
+    Answer, FormError, FormField, MountEvent, MountOutcome, MountSession, PasswordPolicy, Prompt,
+    PromptReply, Protocol, Secret, ServerForm, ServerUri, build_uri, mount_target, mounted_name,
+    spawn_mount, spawn_unlock, wait_for_mount,
 };
 use fileflux::core::password_store::{
     Action, SecretStore, apply_to_keyring, create_secret_store, failure_notice, forget_password,
@@ -52,6 +53,7 @@ use gpui::{AppContext as _, Context, Entity, Pixels, Point, Window};
 use secrecy::SecretString;
 
 use super::actions::MenuOn;
+use super::connect_form::{RecentServer, keyring_note, placeholders, recent_rows};
 use super::devices::MISSING_GIO_UNLOCK;
 use super::menu_tree::Shown;
 use super::ops::{
@@ -69,15 +71,69 @@ const RECENT_MAX: usize = 5;
 const LOOKUP_ATTEMPTS: u32 = 20;
 const LOOKUP_DELAY: Duration = Duration::from_millis(250);
 
-/// The open "Connect to Server…" dialog: its field, the last refusal and the
-/// quick picks.
+/// The open "Connect to Server…" form: its fields, the choices, the last
+/// refusal and the servers on the left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConnectDialog {
-    pub(crate) input: Entity<InputState>,
-    /// Why the typed address was refused; shown under the field.
-    pub(crate) error: Option<String>,
-    /// The servers of this session, newest first.
-    pub(crate) recent: Vec<String>,
+    /// The protocol dropdown.
+    pub(crate) menu: Entity<Dropdown>,
+    pub(crate) host: Entity<InputState>,
+    pub(crate) port: Entity<InputState>,
+    pub(crate) share: Entity<InputState>,
+    pub(crate) path: Entity<InputState>,
+    pub(crate) domain: Entity<InputState>,
+    pub(crate) user: Entity<InputState>,
+    /// Masked (until revealed); never part of [`ServerForm`].
+    pub(crate) password: Entity<InputState>,
+    pub(crate) protocol: Protocol,
+    /// "Connect as guest" or "Anonymous".
+    pub(crate) anonymous: bool,
+    pub(crate) remember: bool,
+    pub(crate) reveal: bool,
+    /// Why the form was refused, under its field.
+    pub(crate) error: Option<FormError>,
+    /// The saved servers and this session's, to click.
+    pub(crate) recent: Vec<RecentServer>,
+}
+
+/// A checkbox of the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectFlag {
+    Anonymous,
+    Remember,
+}
+
+impl ConnectDialog {
+    fn inputs(&self) -> [&Entity<InputState>; 7] {
+        [
+            &self.host,
+            &self.port,
+            &self.share,
+            &self.path,
+            &self.domain,
+            &self.user,
+            &self.password,
+        ]
+    }
+
+    fn owns(&self, input: &Entity<InputState>) -> bool {
+        self.inputs().into_iter().any(|own| own == input)
+    }
+
+    /// The fields as typed (the password is not one of them).
+    pub(crate) fn form(&self, cx: &gpui::App) -> ServerForm {
+        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        ServerForm {
+            protocol: self.protocol,
+            host: text(&self.host),
+            port: text(&self.port),
+            share: text(&self.share),
+            path: text(&self.path),
+            domain: text(&self.domain),
+            user: text(&self.user),
+            anonymous: self.anonymous,
+        }
+    }
 }
 
 /// The open prompt of a running `gio mount`.
@@ -161,6 +217,14 @@ impl std::fmt::Debug for Keyring {
 }
 
 impl Keyring {
+    /// Whether the keyring keeps passwords; `None` until it was probed.
+    pub(crate) fn available(&self) -> Option<bool> {
+        match self {
+            Self::Ready(store) => Some(store.is_available()),
+            _ => None,
+        }
+    }
+
     fn store(&self) -> Option<Arc<dyn SecretStore>> {
         match self {
             Self::Ready(store) => Some(Arc::clone(store)),
@@ -357,6 +421,9 @@ impl Explorer {
                     .is_some_and(|dialog| live(&dialog.action, input));
                 if current && matches!(event, InputEvent::PressEnter { .. }) {
                     this.confirm_dialog(window, cx);
+                } else if current && matches!(event, InputEvent::Change) {
+                    // The address preview follows what is typed.
+                    cx.notify();
                 }
             },
         )
@@ -364,7 +431,28 @@ impl Explorer {
         input
     }
 
-    /// "Connect to Server…": asks for an address.
+    /// One field of the form: Enter anywhere connects.
+    fn connect_input(
+        &mut self,
+        placeholder: String,
+        masked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        self.network_input(
+            |action, input| matches!(action, DialogAction::Connect(state) if state.owns(input)),
+            move |input, window, cx| {
+                input.set_placeholder(placeholder, window, cx);
+                if masked {
+                    input.set_masked(true, window, cx);
+                }
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// "Connect to Server…": the form, with the saved servers beside it.
     pub(crate) fn connect_to_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.gio().is_none() {
             return self.say(Severity::Info, MISSING_GIO, window, cx);
@@ -374,16 +462,48 @@ impl Explorer {
             return self.say(Severity::Info, text, window, cx);
         }
         self.probe_keyring(window, cx);
-        let input = self.network_input(
-            |action, input| matches!(action, DialogAction::Connect(state) if state.input == *input),
-            |input, window, cx| input.set_placeholder("sftp://user@host/path", window, cx),
+        let protocol = Protocol::default();
+        let (host_hint, port_hint, folder_hint) = placeholders(protocol);
+        let host = self.connect_input(host_hint.to_owned(), false, window, cx);
+        let port = self.connect_input(port_hint, false, window, cx);
+        let share = self.connect_input("media".to_owned(), false, window, cx);
+        let path = self.connect_input(folder_hint.to_owned(), false, window, cx);
+        let domain = self.connect_input("WORKGROUP".to_owned(), false, window, cx);
+        let user = self.connect_input("ana".to_owned(), false, window, cx);
+        let password = self.connect_input(String::new(), true, window, cx);
+        let items = Protocol::ALL
+            .iter()
+            .map(|protocol| DropdownItem::with_value(protocol.label(), protocol.scheme().as_str()))
+            .collect();
+        let menu = cx.new(|_cx| {
+            Dropdown::new("explorer-connect-protocol")
+                .items(items)
+                .selected_index(Some(0))
+                .aria_label("Protocol")
+        });
+        cx.subscribe_in(
+            &menu,
             window,
-            cx,
-        );
+            |this, _menu, event: &DropdownSelectionChanged, window, cx| {
+                this.set_connect_protocol(event.index, window, cx);
+            },
+        )
+        .detach();
         let dialog = ConnectDialog {
-            input: input.clone(),
+            menu,
+            host: host.clone(),
+            port,
+            share,
+            path,
+            domain,
+            user,
+            password,
+            protocol,
+            anonymous: false,
+            remember: false,
+            reveal: false,
             error: None,
-            recent: self.network.recent.clone(),
+            recent: recent_rows(&self.network.bookmarks, &self.network.recent),
         };
         self.offer_dialog(
             DialogState::new(DialogKind::Connect, &[], DialogAction::Connect(dialog)),
@@ -391,57 +511,193 @@ impl Explorer {
             cx,
         );
         cx.defer_in(window, move |_this, window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx));
+            host.update(cx, |input, cx| input.focus(window, cx));
         });
     }
 
-    /// A quick pick: puts the remembered address in the field.
+    fn current_connect(&self) -> Option<ConnectDialog> {
+        match self.dialogs.current().map(|dialog| &dialog.action) {
+            Some(DialogAction::Connect(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    fn update_connect(&mut self, change: impl FnOnce(&mut ConnectDialog)) {
+        if let Some(DialogState {
+            action: DialogAction::Connect(state),
+            ..
+        }) = self.dialogs.current_mut()
+        {
+            change(state);
+        }
+    }
+
+    /// The protocol dropdown picked row `index`: the fields follow it.
+    pub(crate) fn set_connect_protocol(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(dialog), Some(protocol)) =
+            (self.current_connect(), Protocol::ALL.get(index).copied())
+        else {
+            return;
+        };
+        self.update_connect(|state| {
+            state.protocol = protocol;
+            state.error = None;
+            state.anonymous &= protocol.anonymous_label().is_some();
+        });
+        let (host, port, folder) = placeholders(protocol);
+        for (input, hint) in [
+            (&dialog.host, host.to_owned()),
+            (&dialog.port, port),
+            (&dialog.path, folder.to_owned()),
+        ] {
+            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// A checkbox of the form.
+    pub(crate) fn set_connect_flag(
+        &mut self,
+        flag: ConnectFlag,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_connect(|state| match flag {
+            ConnectFlag::Anonymous => state.anonymous = value,
+            ConnectFlag::Remember => state.remember = value,
+        });
+        cx.notify();
+    }
+
+    /// Show or hide the typed password.
+    pub(crate) fn toggle_connect_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.current_connect() else {
+            return;
+        };
+        let reveal = !dialog.reveal;
+        self.update_connect(|state| state.reveal = reveal);
+        dialog
+            .password
+            .update(cx, |input, cx| input.set_masked(!reveal, window, cx));
+        cx.notify();
+    }
+
+    /// Puts `form` in the fields (the password is emptied).
+    fn fill_connect(
+        &mut self,
+        dialog: &ConnectDialog,
+        form: &ServerForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = Protocol::ALL
+            .iter()
+            .position(|protocol| *protocol == form.protocol)
+            .unwrap_or_default();
+        self.update_connect(|state| {
+            state.protocol = form.protocol;
+            state.anonymous = form.anonymous;
+            state.error = None;
+        });
+        dialog
+            .menu
+            .update(cx, |menu, cx| menu.set_selected_index(Some(index), cx));
+        let (host, port, folder) = placeholders(form.protocol);
+        let values = [
+            (&dialog.host, &form.host, host.to_owned()),
+            (&dialog.port, &form.port, port),
+            (&dialog.share, &form.share, "media".to_owned()),
+            (&dialog.path, &form.path, folder.to_owned()),
+            (&dialog.domain, &form.domain, "WORKGROUP".to_owned()),
+            (&dialog.user, &form.user, "ana".to_owned()),
+            (&dialog.password, &String::new(), String::new()),
+        ];
+        for (input, value, hint) in values {
+            let value = value.clone();
+            input.update(cx, |input, cx| {
+                input.set_value(value, window, cx);
+                input.set_placeholder(hint, window, cx);
+            });
+        }
+        dialog.host.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// A click on a server of the list: a saved one connects (its saved
+    /// password answers gio), one of this session fills the form.
     pub(crate) fn pick_recent_server(
         &mut self,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(DialogAction::Connect(dialog)) =
-            self.dialogs.current().map(|dialog| dialog.action.clone())
-        else {
+        let Some(dialog) = self.current_connect() else {
             return;
         };
-        let Some(text) = dialog.recent.get(index).cloned() else {
+        let Some(server) = dialog.recent.get(index).cloned() else {
             return;
         };
-        dialog.input.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
-            input.focus(window, cx);
-        });
+        if server.saved {
+            self.dialogs.close();
+            self.dialog_closed(window, cx);
+            return self.connect_to(&server.uri, server.title.as_deref(), window, cx);
+        }
+        self.fill_connect(&dialog, &ServerForm::from_uri(&server.uri), window, cx);
     }
 
-    /// Connect (or Enter): a refused address keeps the dialog open with the
-    /// reason; a good one closes it and connects.
+    /// Connect (or Enter): a form that cannot become an address stays open
+    /// with the reason under its field; a good one closes and connects. The
+    /// typed password moves into the attempt and the field is emptied.
     pub(crate) fn confirm_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(DialogAction::Connect(dialog)) =
-            self.dialogs.current().map(|dialog| dialog.action.clone())
-        else {
+        let Some(dialog) = self.current_connect() else {
             return;
         };
-        let text = dialog.input.read(cx).value().to_string();
-        match ServerUri::parse(&text) {
+        let form = dialog.form(cx);
+        let uri = match build_uri(&form) {
+            Ok(uri) => uri,
             Err(error) => {
-                if let Some(DialogState {
-                    action: DialogAction::Connect(state),
-                    ..
-                }) = self.dialogs.current_mut()
-                {
-                    state.error = Some(error.to_string());
-                }
+                let field = match error.field {
+                    FormField::Host => &dialog.host,
+                    FormField::Port => &dialog.port,
+                    FormField::Share => &dialog.share,
+                    FormField::User => &dialog.user,
+                };
+                field.update(cx, |input, cx| input.focus(window, cx));
+                self.update_connect(|state| state.error = Some(error));
                 cx.notify();
+                return;
             }
-            Ok(uri) => {
-                self.dialogs.close();
-                self.dialog_closed(window, cx);
-                self.connect_to(&uri, None, window, cx);
-            }
-        }
+        };
+        let account = crate::explorer::connect_form::layout(form.protocol, form.anonymous);
+        let typed = account
+            .password
+            .then(|| dialog.password.read(cx).value().to_string());
+        dialog
+            .password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let (enabled, _) = keyring_note(self.network.keyring.available());
+        let remember = match (account.remember, dialog.remember && enabled) {
+            (false, _) => Remember::Unchanged,
+            (true, true) => Remember::Yes,
+            (true, false) => Remember::No,
+        };
+        self.dialogs.close();
+        self.dialog_closed(window, cx);
+        let request = ConnectRequest {
+            uri,
+            title: None,
+            shown: Shown::Here,
+            typed: typed
+                .filter(|text| !text.is_empty())
+                .map(SecretString::from),
+            remember,
+        };
+        self.connect_request(request, window, cx);
     }
 
     /// Opens `uri`: its folder when it is mounted already, else mounts it

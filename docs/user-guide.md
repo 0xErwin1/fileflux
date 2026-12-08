@@ -240,10 +240,46 @@ The sidebar's Favorites are the local lines of `$XDG_CONFIG_HOME/gtk-3.0/bookmar
 
 The sidebar's **Network** section connects to servers the way Nautilus and Thunar do, through `gio mount` (the `gio` tool of glib, which needs gvfs). Without `gio` on `PATH` its entries are muted and say so.
 
-- **Connect to Server…** (the Network section, or the empty-space menu of a folder) asks for an address: `sftp://user@host/path`, `smb://host/share`, `ftp://`, `ftps://`, `dav://` or `davs://`. The host is required; the user, port (`host:2222`, `[::1]:2222` for IPv6) and path are optional. The servers you connected to in this session are offered as quick picks (they are not saved).
-- Do not type the password in the address: an address with `user:password@` is refused. If the server needs a user, a domain or a password, `gio` asks and Fileflux shows each question in a dialog. The password field is masked. The password goes straight to `gio` and is never written to disk, to the logs or to a notice, and it is not kept once the attempt ends. An unknown SSH host key (or another question with choices) is shown with one button per choice.
-- **Cancel** in a question, or the **Connecting…** row of the sidebar, stops the attempt and kills `gio`. A failure shows `gio`'s message in a notice. When the mount is ready its folder (`$XDG_RUNTIME_DIR/gvfs/…`) opens. Only one connection is attempted at a time.
-- The network lines of the GTK bookmarks file are listed under Network, with their label or else the host and path. A click opens the mount, connecting first when it is not mounted. The row's menu has **Connect** and **Remove bookmark** (it deletes only that bookmark's lines). Unmount a connected server from the **Devices** section like any other gvfs mount. Adding a server as a bookmark from Fileflux is not offered yet: add the line to the bookmarks file or use another file manager.
+### Quick path
+
+1. Open **Connect to Server…** (the Network section, or the empty-space menu of a folder).
+2. Pick a protocol, fill in the server, and press **Connect** or Enter.
+3. Tick **Remember password** to keep the server in the sidebar and its password in your keyring.
+
+### The form
+
+A two-pane dialog. The left pane lists your **saved servers** (the network bookmarks) and the servers you connected to in this session: a click on a saved one connects at once, a click on a session one fills the form. The right pane has a **Protocol** dropdown whose fields change with it:
+
+| Protocol | Fields |
+|---|---|
+| SFTP | Host, Port (22), User, Folder. SSH keys come from `ssh-agent` and your SSH config; there is no key file to pick |
+| SMB (Windows share) | Host, Share, Folder, Domain or workgroup, User. **Connect as guest** hides the user, domain and password |
+| FTP, FTPS | Host, Port (21), User, Folder. **Anonymous** hides the user and the password |
+| WebDAV, WebDAV over HTTPS | Host, optional Port, Path, User |
+| Nextcloud / ownCloud | Server and User; the path `/remote.php/dav/files/<user>/` is derived. With two-factor authentication create an app password and use it as the password |
+
+Every protocol also has a masked **Password** (with a Show toggle) and **Remember password**. The **Address** line under the form shows the address that will be mounted; it never contains the password. A host, a share (SMB) or a user (Nextcloud) that is missing, or a port outside 1 to 65535, is reported under its field and nothing connects. A colon in the user is refused: it would be a password. Esc closes the dialog.
+
+The password goes to `gio` only through its standard input, never in the address, the command line, the environment, the logs or a notice.
+
+### Saved servers and the keyring
+
+- **Where passwords live.** In the system keyring through the Secret Service (GNOME Keyring, KWallet or any other that implements it), under the service name `fileflux`, one entry per account: `fileflux:server:<scheme>://[user@]host[:port][/share]`. The server itself is a line of the GTK bookmarks file (`uri label`), so Nautilus and Thunar show it too; the file never holds a password.
+- **Remember password** saves both, but only after the connection succeeded, so a wrong password is never kept. If you typed no password in the form, the one you give `gio` in its prompt is kept. A server you saved before is not added twice.
+- **Connecting to a saved server** reads its password from the keyring in the background and answers `gio`'s first password question with it, once. If `gio` asks again (the password changed or expired), Fileflux shows the usual masked prompt and does not try the saved one again.
+- **Forgetting.** Connect through the form with Remember password unticked and the saved password of that account is deleted (the bookmark stays). **Remove bookmark** deletes the bookmark and the password of its account, unless another bookmark still uses the same account.
+- **Without a keyring** (no Secret Service running), **Remember password** is disabled with "No keyring found: the password is asked for each time." Nothing is saved and removing a bookmark says nothing about the keyring. While Fileflux probes the keyring (in the background; it can take a few seconds) the box is disabled too.
+- **A locked or silent keyring** shows a notice with the reason ("Could not read the password from the system keyring (it may be locked)"). If it does not answer in time, the notice says the password may or may not have been saved or removed: the request can still complete later. Reads then pause for a few seconds so a silent keyring does not stall every connection.
+
+### Connecting
+
+- If the server needs a user, a domain or a password that the form did not give, `gio` asks and Fileflux shows each question in a dialog. An unknown SSH host key (or another question with choices) is shown with one button per choice. Typing a full address with a password (`sftp://user:secret@host`) is refused wherever an address is read.
+- **Cancel** in a question, or the **Connecting…** row of the sidebar, stops the attempt and kills `gio`. A failure shows `gio`'s message in a notice. When the mount is ready its folder (`$XDG_RUNTIME_DIR/gvfs/…`) opens. Only one connection is attempted at a time. A server that is already mounted just opens; nothing is saved then.
+- The network lines of the GTK bookmarks file are listed under Network, with their label or else the host and path. A click opens the mount, connecting first when it is not mounted. The row's menu has **Connect** and **Remove bookmark** (it deletes only that bookmark's lines and, as above, its saved password). Unmount a connected server from the **Devices** section like any other gvfs mount.
+
+### Not supported
+
+Bearer tokens and client certificates: gvfs authenticates WebDAV with Basic or Digest only. They are on the [roadmap](roadmap.md#priority-3-refinements).
 
 ## Open, Open with and terminal
 

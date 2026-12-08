@@ -28,6 +28,7 @@ Undo, the dual pane, the Run / Run in Terminal / Open prompt for programs, type/
 | Owner helper outside Nix | An install outside the Nix store or a root-owned prefix (for example `cargo install`) uses a helper the user can replace: Fileflux could refuse a helper not owned by root or writable by others, at the cost of single-user Nix, whose store the user owns | The helper is used wherever it is found beside the launcher (or under `libexec/<channel>/`) |
 | Tabs | Drag a tab to another window (the file explorer has one window; this needs more than one) | Tabs reorder within the window and move between the two panes |
 | Translations | A translated interface | English only |
+| Tokens and certificates for servers | Bearer tokens and client certificates for Connect to Server. gvfs, which mounts the server, does Basic and Digest authentication only, so they cannot be passed to `gio mount`; supporting them needs a separate backend such as rclone | Servers connect with a user and password (optionally saved in the keyring) |
 
 ## Disk usage analyzer
 

@@ -254,39 +254,6 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
                 .w_full()
                 .small()
         }))
-        // "Connect to Server…": the address, the reason it was refused and
-        // the servers of this session as quick picks.
-        .children(connect.map(|state| {
-            Input::new(&state.input)
-                .id("explorer-connect-input")
-                .aria_label("Server address")
-                .w_full()
-                .small()
-                .error(state.error.clone())
-        }))
-        .children(
-            connect
-                .filter(|state| !state.recent.is_empty())
-                .map(|state| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(Spacing::SM)
-                        .child(div().text_color(colors.muted).child("Recent servers"))
-                        .children(state.recent.iter().enumerate().map(|(index, address)| {
-                            let pick_weak = weak.clone();
-                            Button::new(("explorer-connect-recent", index), address.clone())
-                                .secondary()
-                                .on_click(move |_event, window, cx| {
-                                    if let Err(error) = pick_weak.update(cx, |this, cx| {
-                                        this.pick_recent_server(index, window, cx);
-                                    }) {
-                                        log::debug!("the dialog outlived its explorer: {error}");
-                                    }
-                                })
-                        }))
-                }),
-        )
         // A prompt of gio: the field (masked for a password) or, for a
         // question, one button per choice.
         .children(prompt.and_then(|state| state.input.as_ref()).map(|input| {
@@ -445,6 +412,11 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
                 })
         }));
 
+    // "Connect to Server…" is a form of its own, not the one-line body.
+    let body = match connect {
+        Some(state) => super::connect_form::render(this, state, &weak, cx),
+        None => body.into_any_element(),
+    };
     let close_weak = weak.clone();
     // One button per choice; `choose_dialog` is the single place a press
     // is acted on.
@@ -494,6 +466,11 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
         );
 
     let modal = Modal::new(text.title.clone()).id("explorer-dialog");
+    let modal = if connect.is_some() {
+        modal.width(px(760.0))
+    } else {
+        modal
+    };
     let modal = if secret_prompt {
         modal.icon(icon(gpui_kit_assets::IconName::Lock))
     } else if connect.is_some() || prompt.is_some() {

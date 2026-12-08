@@ -3002,8 +3002,7 @@ pub(crate) fn dialog_text(kind: &DialogKind, names: &[String]) -> DialogText {
         ),
         DialogKind::Connect => (
             "Connect to Server".to_owned(),
-            "Type the address: sftp://, smb://, ftp://, ftps://, dav:// or davs://. \
-             Leave the password out: it is asked for next, and never saved."
+            "Pick a protocol and fill in the server. The password is never put in the address."
                 .to_owned(),
             "Connect",
         ),

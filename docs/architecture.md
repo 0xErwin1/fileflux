@@ -36,6 +36,8 @@ One package, one library and one binary.
 | `watch` | inotify through `rustix`: the folder `WatchHub` and the device `DeviceWatcher` |
 | `settings` | `settings.toml` and `session.toml`: tolerant loading, version migration, atomic saving, merging |
 | `bookmarks` | The GTK bookmarks file as the favorites: parsing, labels, order-preserving atomic edits |
+| `network` | `ServerUri` (parse and validate), the Connect to Server form model (`ServerForm`, `build_uri`, `preview`, which never see a password), gio's prompts and the `gio mount` runner, and `PasswordPolicy`, which hands a typed or saved password to gio's first password prompt only |
+| `password_store` | Saved server passwords in the OS keyring: the `SecretStore` trait, the Secret Service store behind a probe, and a bound with read and write holds on every call; the helpers that save, read and forget a server's password by account key |
 | `admin` | "Open as Administrator": the `pkexec` command lines (policy installed or the `env DISPLAY=… XAUTHORITY=…` fallback), the environment allowlist, the refusals, the menu offer and the single-instance claim decision; pure, pkexec is never run by a test |
 | `terminal` | "Open in terminal": the xdg-terminal-exec lookup and the command per terminal (no shell) |
 | `apps` | "Open with…": `.desktop` discovery and `Exec=` parsing (no shell) |
@@ -74,6 +76,7 @@ The UI thread only draws and handles input. Everything that can block runs elsew
 | File operations (create, rename, trash, copy, move, delete, restore, undo) | Off the UI thread (background work started by the operation code) | Cancellable between items; progress reported to the UI; the UI re-reads the affected folders on completion |
 | `udisksctl`, `lsblk`, `gio` | Off the UI thread, no shell | 30 s timeout |
 | `statvfs` on gvfs mounts | A throwaway thread | 2 s limit: a locked phone can stall the kernel call |
+| Keyring (`core::password_store`): the availability probe, reading, saving and deleting a server's password | Background executor tasks; each keyring call runs on its own `fileflux-keyring` thread that is abandoned when it does not answer | 5 s per call; after a read or a write times out, calls of that kind answer `Timeout` for 5 s. The UI thread never calls it |
 | Settings and session saves | Off the UI thread | See below |
 
 **Persistence.** The explorer takes a snapshot of its persisted state on every pump tick and hands it to the persistence layer, which waits for 500 ms without change, then returns a save job to run off the UI thread. Saves are numbered so a slow one never overwrites what the window close wrote after it, and closing the window flushes what is pending. Files are written to a temporary file, synced and renamed (see [Settings](settings.md#atomic-writes)).
