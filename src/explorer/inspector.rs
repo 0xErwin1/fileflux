@@ -650,33 +650,45 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
     };
     // The editor of the selected entries (a real folder only).
     body.extend(super::permissions::render(this, cx));
-    // The close button floats over the preview's top-right corner and stays
-    // put while the body scrolls, so the layout below it does not move.
-    let close = div().absolute().top(px(4.0)).right(px(4.0)).child(
-        Button::new("explorer-inspector-close", "Close details")
-            .ghost()
-            .icon_only()
-            .icon(icon(gpui_kit_assets::IconName::X))
-            .tooltip("Close details (Ctrl+I)")
-            .on_click(cx.listener(|this, _event, _window, cx| this.toggle_inspector(cx))),
-    );
+    // The close button has its own row above the body, so it never covers the
+    // preview, and it stays put while the body scrolls.
+    let header = div()
+        .flex_none()
+        .h(px(CLOSE_ROW_HEIGHT))
+        .flex()
+        .items_end()
+        .justify_end()
+        .pr(px(12.0))
+        .child(
+            Button::new("explorer-inspector-close", "Close details")
+                .ghost()
+                .icon_only()
+                .icon(icon(gpui_kit_assets::IconName::X))
+                .tooltip("Close details (Ctrl+I)")
+                .on_click(cx.listener(|this, _event, _window, cx| this.toggle_inspector(cx))),
+        );
     div()
         .id("explorer-inspector")
-        .relative()
         .flex_none()
+        .flex()
+        .flex_col()
         .w(px(this.details_width))
         .h_full()
         .border_l_1()
         .border_color(colors.line)
+        .child(header)
         .child(
             div()
                 .id("explorer-inspector-scroll")
-                .size_full()
+                .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .child(div().flex().flex_col().w_full().pb(px(16.0)).children(body)),
         )
-        .child(close)
 }
+
+/// The height of the row that holds the close button, above the preview.
+const CLOSE_ROW_HEIGHT: f32 = 36.0;
 
 /// The preview box: 180 px, background token, 1 px line border.
 fn preview_box(content: AnyElement, cx: &Context<Explorer>) -> Div {
