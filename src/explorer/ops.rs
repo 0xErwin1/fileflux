@@ -1488,6 +1488,10 @@ pub(crate) enum MenuCommand {
     ConnectBookmark,
     /// Network bookmarks: delete the bookmark from the GTK bookmarks file.
     RemoveBookmark,
+    /// Network bookmarks: ask for the name the sidebar shows.
+    RenameBookmark,
+    /// Network bookmarks: the Connect to Server form, filled with the server.
+    EditBookmark,
     /// Devices: unmount the mounted filesystem.
     Unmount,
     /// Devices: unmount every partition of the disk and power it off.
@@ -2329,6 +2333,8 @@ pub(crate) enum DialogKind {
     RenameFavorite,
     /// "Connect to Server…": a server address.
     Connect,
+    /// "Rename…" of a saved server: the name the sidebar shows.
+    RenameServer,
     /// A prompt of `gio mount` for the server (or, with `unlock`, the
     /// encrypted volume) called `host`: the question `label` asks, whether
     /// the answer is a masked secret, and whether it is a question with
@@ -2378,7 +2384,9 @@ pub(crate) enum DialogAction {
     /// The "Rename…" dialog of a favorite: its folder and field.
     RenameFavorite(super::favorites::RenameDialog),
     /// The "Connect to Server…" dialog: its field.
-    Connect(super::network::ConnectDialog),
+    Connect(Box<super::network::ConnectDialog>),
+    /// The "Rename…" dialog of a saved server: its address and field.
+    RenameServer(super::network::RenameServerDialog),
     /// A prompt of `gio mount`: what it asks and the field for the answer.
     MountPrompt(super::network::PromptDialog),
 }
@@ -2623,6 +2631,7 @@ impl DialogState {
             | DialogKind::SelectPattern
             | DialogKind::RenameFavorite
             | DialogKind::Connect
+            | DialogKind::RenameServer
             | DialogKind::MountPrompt { .. } => DialogChoice::Confirm,
             DialogKind::Conflict { .. } => CONFLICT_DEFAULT,
             _ => DIALOG_DEFAULT,
@@ -3000,6 +3009,13 @@ pub(crate) fn dialog_text(kind: &DialogKind, names: &[String]) -> DialogText {
                 .to_owned(),
             "Rename",
         ),
+        DialogKind::RenameServer => (
+            "Rename server".to_owned(),
+            "Type the name the sidebar shows for this server. Leave it empty to show its host \
+             and path. The server itself and its saved password are not changed."
+                .to_owned(),
+            "Rename",
+        ),
         DialogKind::Connect => (
             "Connect to Server".to_owned(),
             "Pick a protocol and fill in the server. The password is never put in the address."
@@ -3077,6 +3093,7 @@ pub(crate) fn dialog_text(kind: &DialogKind, names: &[String]) -> DialogText {
         DialogKind::Archive { .. }
         | DialogKind::SelectPattern
         | DialogKind::RenameFavorite
+        | DialogKind::RenameServer
         | DialogKind::Connect => Vec::new(),
         // The lines gio printed before asking, as they are.
         DialogKind::MountPrompt { .. } => names.to_vec(),

@@ -42,15 +42,16 @@ use fileflux::core::devices::{
 use fileflux::core::network::{
     Answer, FormError, FormField, MountEvent, MountOutcome, MountSession, PasswordPolicy, Prompt,
     PromptReply, Protocol, Secret, ServerForm, ServerUri, build_uri, mount_target, mounted_name,
-    spawn_mount, spawn_unlock, wait_for_mount,
+    spawn_mount, spawn_unlock, unmount_mounted, wait_for_mount,
 };
 use fileflux::core::password_store::{
-    Action, NoopSecretStore, SecretStore, apply_to_keyring, create_secret_store, failure_notice,
-    forget_password, server_secret_key, stored_password,
+    Action, EditInput, NoopSecretStore, PasswordOp, SecretStore, apply_edit, apply_to_keyring,
+    create_secret_store, edit_plan, failure_notice, forget_password, server_secret_key,
+    stored_password,
 };
 use fileflux::core::places::{Volume, gvfs_root_from_env};
 use gpui::{AppContext as _, Context, Entity, Pixels, Point, Window};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::actions::MenuOn;
 use super::connect_form::{Pick, RecentServer, keyring_note, pick_for, placeholders, recent_rows};
@@ -77,6 +78,12 @@ const LOOKUP_DELAY: Duration = Duration::from_millis(250);
 pub(crate) struct ConnectDialog {
     /// The protocol dropdown.
     pub(crate) menu: Entity<Dropdown>,
+    /// The Name: the label of the saved server.
+    pub(crate) name: Entity<InputState>,
+    /// The saved server this form edits, when it came from "Edit…".
+    pub(crate) editing: Option<Box<NetworkBookmark>>,
+    /// The password "Edit…" read from the keyring.
+    pub(crate) loaded: Option<LoadedPassword>,
     pub(crate) host: Entity<InputState>,
     pub(crate) port: Entity<InputState>,
     pub(crate) share: Entity<InputState>,
@@ -110,8 +117,9 @@ pub(crate) enum ConnectFlag {
 }
 
 impl ConnectDialog {
-    fn inputs(&self) -> [&Entity<InputState>; 7] {
+    fn inputs(&self) -> [&Entity<InputState>; 8] {
         [
+            &self.name,
             &self.host,
             &self.port,
             &self.share,
@@ -130,7 +138,7 @@ impl ConnectDialog {
     pub(crate) fn form(&self, cx: &gpui::App) -> ServerForm {
         let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
         ServerForm {
-            name: String::new(),
+            name: text(&self.name),
             protocol: self.protocol,
             host: text(&self.host),
             port: text(&self.port),
@@ -156,6 +164,8 @@ pub(crate) struct PromptDialog {
 enum Goal {
     /// Mount a server address.
     Connect(ServerUri),
+    /// Mount it only to see that it works: nothing is saved or opened.
+    Test(ServerUri),
     /// Unlock an encrypted volume of the device listing.
     Unlock(UnlockTarget),
 }
@@ -333,8 +343,100 @@ pub(crate) fn needs_lookup(typed: bool, bookmarks: &[NetworkBookmark], uri: &Ser
     !typed && bookmarks.iter().any(|bookmark| bookmark.uri.same_as(uri))
 }
 
+/// Why a connect starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Connect and open the folder.
+    Connect,
+    /// "Test connection": mount, report, unmount; nothing saved or opened.
+    Test,
+}
+
+/// What the dialog's connection test shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TestStatus {
+    Running,
+    Works(String),
+    /// gio's own message, with every password redacted.
+    Failed(String),
+}
+
+/// What a finished test does: its status line, and whether the mount it made
+/// is undone.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TestFinish {
+    pub(crate) status: Option<TestStatus>,
+    pub(crate) unmount: bool,
+}
+
+/// Decides what a test attempt's end does. A server that was mounted before
+/// the test is left mounted; one the test mounted is unmounted again.
+pub(crate) fn test_finish(outcome: &MountOutcome, mounted_before: bool, label: &str) -> TestFinish {
+    match outcome {
+        MountOutcome::Mounted => TestFinish {
+            status: Some(TestStatus::Works(format!("Connection to {label} works"))),
+            unmount: !mounted_before,
+        },
+        MountOutcome::Failed(message) => TestFinish {
+            status: Some(TestStatus::Failed(message.clone())),
+            unmount: false,
+        },
+        MountOutcome::Cancelled => TestFinish {
+            status: None,
+            unmount: false,
+        },
+    }
+}
+
+/// What a failed connect saves: the server (when it is not saved yet), and
+/// with Remember password the password as typed, even though no connection
+/// verified it. Unticking still forgets a saved account's password.
+pub(crate) fn failure_plan(
+    remember: Remember,
+    bookmarks: &[NetworkBookmark],
+    uri: &ServerUri,
+    has_password: bool,
+) -> SavePlan {
+    SavePlan {
+        add_bookmark: !bookmarks.iter().any(|bookmark| bookmark.uri.same_as(uri)),
+        ..save_plan(remember, bookmarks, uri, has_password)
+    }
+}
+
+/// The notice for a connect that failed but was saved.
+pub(crate) fn failed_connect_notice(label: &str, message: &str) -> String {
+    let message = message.trim().trim_end_matches('.');
+    format!(
+        "Could not connect to {label}: {message}. The server was saved; use Edit\u{2026} to change it."
+    )
+}
+
+/// The password the edit dialog loaded from the keyring; equal only to
+/// itself, so the dialog state stays comparable without comparing secrets.
+#[derive(Clone, Debug)]
+pub(crate) struct LoadedPassword(pub(crate) Arc<SecretString>);
+
+impl PartialEq for LoadedPassword {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LoadedPassword {}
+
+/// The form of "Rename…" on a saved server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenameServerDialog {
+    pub(crate) uri: ServerUri,
+    pub(crate) input: Entity<InputState>,
+}
+
 /// What a finished connect saves or forgets.
 struct Saving {
+    /// The Name of the form: the bookmark's label.
+    name: Option<String>,
+    /// gio's message when the connect failed.
+    failed: Option<String>,
     uri: ServerUri,
     remember: Remember,
     /// The password gio received for the account, if it asked for one.
@@ -350,12 +452,32 @@ fn saving_of(attempt: &Attempt, uri: &ServerUri, already_mounted: bool) -> Savin
     let delivered = attempt.policy.delivered_for(uri).cloned();
     let other_user = delivered.is_none() && attempt.policy.delivered().is_some();
     Saving {
+        name: attempt.name.clone(),
+        failed: None,
         uri: uri.clone(),
         remember: attempt.remember,
         delivered,
         other_user,
         typed_given: attempt.typed_given,
         already_mounted,
+    }
+}
+
+/// What a failed attempt saves: the typed password, as typed, only when
+/// Remember password is ticked.
+fn saving_failed(attempt: &Attempt, uri: &ServerUri, message: &str) -> Saving {
+    let delivered = (attempt.remember == Remember::Yes)
+        .then(|| attempt.policy.unverified_for(uri).cloned())
+        .flatten();
+    Saving {
+        name: attempt.name.clone(),
+        failed: Some(message.to_owned()),
+        uri: uri.clone(),
+        remember: attempt.remember,
+        delivered,
+        other_user: false,
+        typed_given: attempt.typed_given,
+        already_mounted: false,
     }
 }
 
@@ -459,6 +581,15 @@ impl Keyring {
     }
 }
 
+/// What the form said, as far as it is a valid address.
+struct FormRead {
+    uri: ServerUri,
+    name: Option<String>,
+    typed: Option<SecretString>,
+    /// The form shows Remember password (not for a guest).
+    remember_shown: bool,
+}
+
 /// A connect to start: the server, how it opens and what the form said
 /// about the password.
 pub(crate) struct ConnectRequest {
@@ -468,6 +599,9 @@ pub(crate) struct ConnectRequest {
     /// The password typed in the form, if any.
     pub(crate) typed: Option<SecretString>,
     pub(crate) remember: Remember,
+    /// The Name of the form: the label when the server is saved.
+    pub(crate) name: Option<String>,
+    pub(crate) purpose: Purpose,
 }
 
 /// The attempt in progress: its goal, its label and the running gio.
@@ -478,6 +612,8 @@ struct Attempt {
     /// Which prompt gets a password without asking.
     policy: PasswordPolicy,
     remember: Remember,
+    /// The label the bookmark gets when the attempt saves the server.
+    name: Option<String>,
     /// A password was typed in the form (it may never be asked for).
     typed_given: bool,
     /// Where the mounted folder opens once the attempt succeeds: a new
@@ -491,7 +627,7 @@ impl Attempt {
     fn working_key(&self) -> &Path {
         match &self.goal {
             Goal::Unlock(target) => target.path(),
-            Goal::Connect(_) => Path::new(""),
+            Goal::Connect(_) | Goal::Test(_) => Path::new(""),
         }
     }
 }
@@ -517,6 +653,11 @@ pub(crate) struct NetworkHub {
     /// A connect waiting for the saved password to be read: its id and label.
     pending: Option<(u64, String)>,
     next_pending: u64,
+    /// What the dialog's connection test shows.
+    pub(crate) test: Option<TestStatus>,
+    /// The Connect dialog set aside while gio's question is shown during a
+    /// test; it comes back when the question is answered.
+    test_stash: Option<ConnectDialog>,
 }
 
 impl NetworkHub {
@@ -567,6 +708,7 @@ impl NetworkHub {
         };
         Some(match attempt.goal {
             Goal::Connect(_) => format!("Connecting to {}\u{2026}", attempt.label),
+            Goal::Test(_) => format!("Testing {}\u{2026}", attempt.label),
             Goal::Unlock(_) => format!("Unlocking {}\u{2026}", attempt.label),
         })
     }
@@ -609,6 +751,11 @@ pub(crate) fn bookmark_menu_rows(gio: bool) -> Vec<MenuRow> {
             enabled: gio,
             ..MenuItemSpec::new(MenuCommand::ConnectBookmark, "Connect")
         }),
+        MenuRow::Item(MenuItemSpec::new(MenuCommand::EditBookmark, "Edit\u{2026}")),
+        MenuRow::Item(MenuItemSpec::new(
+            MenuCommand::RenameBookmark,
+            "Rename\u{2026}",
+        )),
         MenuRow::Separator,
         MenuRow::Item(MenuItemSpec::new(
             MenuCommand::RemoveBookmark,
@@ -705,9 +852,71 @@ impl Explorer {
             let text = format!("Already connecting to {label}");
             return self.say(Severity::Info, text, window, cx);
         }
+        self.open_connect_form(None, window, cx);
+    }
+
+    /// The form of "Edit…" on a saved server: filled with the bookmark and,
+    /// once read off the UI thread, its password from the keyring.
+    pub(crate) fn edit_network_bookmark(
+        &mut self,
+        bookmark: NetworkBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_connect_form(Some(bookmark.clone()), window, cx);
+        let handle = self.store_handle(window, cx);
+        let old = bookmark.uri;
+        let lookup = cx.background_executor().spawn({
+            let old = old.clone();
+            async move { stored_password(handle.wait().as_ref(), &old) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = lookup.await;
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                let Some(dialog) = this.current_connect() else {
+                    return;
+                };
+                if dialog.editing.as_ref().map(|edited| &edited.uri) != Some(&old) {
+                    return;
+                }
+                match found {
+                    Ok(Some(password)) => {
+                        let text = password.expose_secret().to_owned();
+                        dialog
+                            .password
+                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                        this.update_connect(|state| {
+                            state.loaded = Some(LoadedPassword(Arc::new(password)));
+                            state.remember = true;
+                        });
+                        cx.notify();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let text = format!("Could not read the saved password: {error}");
+                        this.say(Severity::Warning, text, window, cx);
+                    }
+                }
+            }) {
+                log::debug!("the explorer closed before the saved password was read: {closed}");
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the form; `editing` is the saved server it edits.
+    fn open_connect_form(
+        &mut self,
+        editing: Option<NetworkBookmark>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.probe_keyring(window, cx);
+        self.network.test = None;
+        self.network.test_stash = None;
         let protocol = Protocol::default();
         let hints = placeholders(protocol);
+        let name = self.connect_input(hints.name.to_owned(), false, window, cx);
         let host = self.connect_input(hints.host.to_owned(), false, window, cx);
         let port = self.connect_input(hints.port, false, window, cx);
         let share = self.connect_input(hints.share.to_owned(), false, window, cx);
@@ -733,8 +942,14 @@ impl Explorer {
             },
         )
         .detach();
+        let form = editing
+            .as_ref()
+            .map(|bookmark| ServerForm::from_bookmark(&bookmark.uri, bookmark.title.as_deref()));
         let dialog = ConnectDialog {
             menu,
+            name: name.clone(),
+            editing: editing.map(Box::new),
+            loaded: None,
             host: host.clone(),
             port,
             share,
@@ -753,18 +968,26 @@ impl Explorer {
             recent: recent_rows(&self.network.bookmarks, &self.network.recent),
         };
         self.offer_dialog(
-            DialogState::new(DialogKind::Connect, &[], DialogAction::Connect(dialog)),
+            DialogState::new(
+                DialogKind::Connect,
+                &[],
+                DialogAction::Connect(Box::new(dialog.clone())),
+            ),
             window,
             cx,
         );
+        if let Some(form) = form {
+            self.fill_connect(&dialog, &form, window, cx);
+        }
         cx.defer_in(window, move |_this, window, cx| {
-            host.update(cx, |input, cx| input.focus(window, cx));
+            let first = if dialog.editing.is_some() { name } else { host };
+            first.update(cx, |input, cx| input.focus(window, cx));
         });
     }
 
     fn current_connect(&self) -> Option<ConnectDialog> {
         match self.dialogs.current().map(|dialog| &dialog.action) {
-            Some(DialogAction::Connect(dialog)) => Some(dialog.clone()),
+            Some(DialogAction::Connect(dialog)) => Some((**dialog).clone()),
             _ => None,
         }
     }
@@ -859,6 +1082,7 @@ impl Explorer {
             .update(cx, |menu, cx| menu.set_selected_index(Some(index), cx));
         let hints = placeholders(form.protocol);
         let values = [
+            (&dialog.name, &form.name, hints.name.to_owned()),
             (&dialog.host, &form.host, hints.host.to_owned()),
             (&dialog.port, &form.port, hints.port),
             (&dialog.share, &form.share, hints.share.to_owned()),
@@ -900,13 +1124,14 @@ impl Explorer {
         self.fill_connect(&dialog, &ServerForm::from_uri(&server.uri), window, cx);
     }
 
-    /// Connect (or Enter): a form that cannot become an address stays open
-    /// with the reason under its field; a good one closes and connects. The
-    /// typed password moves into the attempt and the field is emptied.
-    pub(crate) fn confirm_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = self.current_connect() else {
-            return;
-        };
+    /// The form as a valid address, or the reason it is not (shown under its
+    /// field, which gets the focus). The password field is not emptied.
+    fn read_connect_form(
+        &mut self,
+        dialog: &ConnectDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FormRead> {
         let form = dialog.form(cx);
         let uri = match build_uri(&form) {
             Ok(uri) => uri,
@@ -921,19 +1146,46 @@ impl Explorer {
                 field.update(cx, |input, cx| input.focus(window, cx));
                 self.update_connect(|state| state.error = Some(error));
                 cx.notify();
-                return;
+                return None;
             }
         };
-        let account = crate::explorer::connect_form::layout(form.protocol, form.anonymous);
-        let typed = account
+        let layout = crate::explorer::connect_form::layout(form.protocol, form.anonymous);
+        let typed = layout
             .password
-            .then(|| dialog.password.read(cx).value().to_string());
+            .then(|| dialog.password.read(cx).value().to_string())
+            .filter(|text| !text.is_empty())
+            .map(SecretString::from);
+        Some(FormRead {
+            uri,
+            name: form.bookmark_label(),
+            typed,
+            remember_shown: layout.remember,
+        })
+    }
+
+    /// Connect (or Enter): a form that cannot become an address stays open
+    /// with the reason under its field; a good one closes and connects. The
+    /// typed password moves into the attempt and the field is emptied. On an
+    /// edited server this is "Save".
+    pub(crate) fn confirm_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.network.connecting().is_some() {
+            return;
+        }
+        let Some(dialog) = self.current_connect() else {
+            return;
+        };
+        if dialog.editing.is_some() {
+            return self.confirm_edit(false, window, cx);
+        }
+        let Some(read) = self.read_connect_form(&dialog, window, cx) else {
+            return;
+        };
         dialog
             .password
             .update(cx, |input, cx| input.set_value("", window, cx));
         let (enabled, _) = keyring_note(self.network.keyring.available());
         let remember = remember_choice(
-            account.remember,
+            read.remember_shown,
             enabled,
             dialog.remember,
             dialog.remember_touched,
@@ -941,15 +1193,156 @@ impl Explorer {
         self.dialogs.close();
         self.dialog_closed(window, cx);
         let request = ConnectRequest {
-            uri,
-            title: None,
+            uri: read.uri,
+            title: read.name.clone(),
             shown: Shown::Here,
-            typed: typed
-                .filter(|text| !text.is_empty())
-                .map(SecretString::from),
+            typed: read.typed,
             remember,
+            name: read.name,
+            purpose: Purpose::Connect,
         };
         self.connect_request(request, window, cx);
+    }
+
+    /// "Test connection": mounts the form's server like Connect, shows the
+    /// result in the dialog and unmounts again when the test mounted it.
+    /// Nothing is saved and no folder opens.
+    pub(crate) fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.network.connecting().is_some() {
+            return;
+        }
+        let Some(dialog) = self.current_connect() else {
+            return;
+        };
+        let Some(read) = self.read_connect_form(&dialog, window, cx) else {
+            return;
+        };
+        self.update_connect(|state| state.error = None);
+        self.network.test = Some(TestStatus::Running);
+        let request = ConnectRequest {
+            uri: read.uri,
+            title: read.name,
+            shown: Shown::Here,
+            typed: read.typed,
+            remember: Remember::Unchanged,
+            name: None,
+            purpose: Purpose::Test,
+        };
+        self.connect_request(request, window, cx);
+        cx.notify();
+    }
+
+    /// "Save" of an edited server (and "Connect" there, which saves first):
+    /// replaces the bookmark line in place and moves the password when the
+    /// account changed. An edit that changes nothing writes nothing.
+    pub(crate) fn confirm_edit(
+        &mut self,
+        connect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.network.connecting().is_some() {
+            return;
+        }
+        let Some(dialog) = self.current_connect() else {
+            return;
+        };
+        let Some(old) = dialog.editing.clone() else {
+            return;
+        };
+        let Some(read) = self.read_connect_form(&dialog, window, cx) else {
+            return;
+        };
+        let (enabled, _) = keyring_note(self.network.keyring.available());
+        let remember = dialog.remember && enabled && read.remember_shown;
+        let typed_changed = match (&read.typed, &dialog.loaded) {
+            (Some(typed), Some(loaded)) => typed.expose_secret() != loaded.0.expose_secret(),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let others: Vec<ServerUri> = self
+            .network
+            .bookmarks
+            .iter()
+            .filter(|bookmark| !bookmark.uri.same_as(&old.uri))
+            .map(|bookmark| bookmark.uri.clone())
+            .collect();
+        let plan = edit_plan(&EditInput {
+            old: &old.uri,
+            new: &read.uri,
+            others: &others,
+            remember,
+            typed: read.typed.is_some(),
+            typed_changed,
+        });
+        dialog
+            .password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.dialogs.close();
+        self.dialog_closed(window, cx);
+        for bookmark in &mut self.network.bookmarks {
+            if bookmark.uri.same_as(&old.uri) {
+                bookmark.uri = read.uri.clone();
+                bookmark.title = read.name.clone();
+            }
+        }
+        cx.notify();
+        let file = self.bookmarks.path().map(Path::to_path_buf);
+        let handle = (plan.password != PasswordOp::Keep || plan.delete_old)
+            .then(|| self.store_handle(window, cx));
+        let job = cx.background_executor().spawn({
+            let (old, new, name) = (old.uri.clone(), read.uri.clone(), read.name.clone());
+            let typed = read.typed.clone();
+            async move {
+                let written = file
+                    .as_deref()
+                    .map(|file| bookmarks::replace_network(file, &old, &new, name.as_deref()));
+                let keyring = handle.map(|handle| {
+                    let store = handle.wait();
+                    let input = EditInput {
+                        old: &old,
+                        new: &new,
+                        others: &others,
+                        remember,
+                        typed: typed.is_some(),
+                        typed_changed,
+                    };
+                    apply_edit(store.as_ref(), &input, &plan, typed.as_ref())
+                });
+                (written, keyring)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (written, keyring) = job.await;
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                if let Some(Err(error)) = written {
+                    log::warn!("the GTK bookmarks were not written: {error}");
+                    let text = format!("Could not save the server ({error})");
+                    this.say(Severity::Error, text, window, cx);
+                }
+                if let Some(Err((action, error))) = keyring {
+                    let text = failure_notice(action, &error);
+                    this.say(Severity::Error, text, window, cx);
+                }
+                this.attach_bookmark_watch();
+                this.reload_favorites(cx);
+            }) {
+                log::debug!("the explorer closed before the server was saved: {closed}");
+            }
+        })
+        .detach();
+        if connect {
+            let request = ConnectRequest {
+                uri: read.uri,
+                title: read.name,
+                shown: Shown::Here,
+                typed: read.typed,
+                remember: Remember::Unchanged,
+                name: None,
+                purpose: Purpose::Connect,
+            };
+            self.connect_request(request, window, cx);
+        }
     }
 
     /// Opens `uri`: its folder when it is mounted already, else mounts it
@@ -981,6 +1374,8 @@ impl Explorer {
             shown,
             typed: None,
             remember: Remember::Unchanged,
+            name: None,
+            purpose: Purpose::Connect,
         };
         self.connect_request(request, window, cx);
     }
@@ -993,24 +1388,39 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let testing = request.purpose == Purpose::Test;
         if self.gio().is_none() {
+            self.network.test = None;
             return self.say(Severity::Info, MISSING_GIO, window, cx);
         }
-        if let Some(label) = self.network.connecting() {
+        if let Some(label) = self.network.connecting().map(str::to_owned) {
+            self.network.test = None;
             let text = format!("Already connecting to {label}");
             return self.say(Severity::Info, text, window, cx);
         }
         let uri = request.uri.clone();
-        remember(&mut self.network.recent, &uri);
+        if !testing {
+            remember(&mut self.network.recent, &uri);
+        }
         if let Some(path) = self
             .places
             .as_ref()
             .and_then(|places| mounted_path(&places.volumes, gvfs_root_from_env().as_deref(), &uri))
         {
+            if testing {
+                // Mounted before the test: it works, and stays mounted.
+                let label = uri.label(request.title.as_deref());
+                let done = test_finish(&MountOutcome::Mounted, true, &label);
+                self.network.test = done.status;
+                cx.notify();
+                return;
+            }
             // Already mounted: nothing was asked, so no password is stored,
             // but Remember password still saves the server or forgets it.
             let typed_given = request.typed.is_some();
             let saving = Saving {
+                name: request.name.clone(),
+                failed: None,
                 uri,
                 remember: request.remember,
                 delivered: None,
@@ -1079,12 +1489,18 @@ impl Explorer {
             shown,
             typed,
             remember,
+            name,
+            purpose,
         } = request;
         let label = uri.label(title.as_deref());
         match spawn_mount(&gio, &uri) {
             Ok(session) => {
                 self.network.attempt = Some(Attempt {
-                    goal: Goal::Connect(uri),
+                    goal: match purpose {
+                        Purpose::Connect => Goal::Connect(uri),
+                        Purpose::Test => Goal::Test(uri),
+                    },
+                    name,
                     label: label.clone(),
                     typed_given: typed.is_some(),
                     policy: PasswordPolicy::new(typed, stored),
@@ -1100,12 +1516,18 @@ impl Explorer {
                 );
                 cx.notify();
             }
-            Err(error) => self.say(
-                Severity::Error,
-                format!("Could not start gio to connect to {label}: {error}"),
-                window,
-                cx,
-            ),
+            Err(error) => {
+                if purpose == Purpose::Test {
+                    self.network.test =
+                        Some(TestStatus::Failed(format!("Could not start gio: {error}")));
+                }
+                self.say(
+                    Severity::Error,
+                    format!("Could not start gio to connect to {label}: {error}"),
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -1118,6 +1540,11 @@ impl Explorer {
         let Some(dialog) = self.current_connect() else {
             return;
         };
+        if dialog.editing.is_some() {
+            // An edit decides Remember password from the bookmark's keyring
+            // entry, read when it opened.
+            return;
+        }
         let now = build_uri(&dialog.form(cx)).ok();
         let saved = now.as_ref().is_some_and(|uri| {
             self.network
@@ -1223,6 +1650,8 @@ impl Explorer {
     fn save_server(&mut self, saving: Saving, window: &mut Window, cx: &mut Context<Self>) {
         let delivery = Delivery::of(&saving);
         let Saving {
+            name,
+            failed,
             uri,
             remember,
             delivered: password,
@@ -1230,17 +1659,29 @@ impl Explorer {
             already_mounted,
             ..
         } = saving;
-        let plan = save_plan(remember, &self.network.bookmarks, &uri, password.is_some());
-        let notice = save_notice(
-            &uri.label(None),
-            remember,
-            &plan,
-            typed_given,
-            delivery,
-            already_mounted,
-        );
-        if let Some(text) = notice {
-            self.say(Severity::Info, text, window, cx);
+        let has_password = password.is_some();
+        let plan = if failed.is_some() {
+            failure_plan(remember, &self.network.bookmarks, &uri, has_password)
+        } else {
+            save_plan(remember, &self.network.bookmarks, &uri, has_password)
+        };
+        let notice = match &failed {
+            Some(message) => Some((
+                Severity::Error,
+                failed_connect_notice(&name.clone().unwrap_or_else(|| uri.label(None)), message),
+            )),
+            None => save_notice(
+                &uri.label(None),
+                remember,
+                &plan,
+                typed_given,
+                delivery,
+                already_mounted,
+            )
+            .map(|text| (Severity::Info, text)),
+        };
+        if let Some((severity, text)) = notice {
+            self.say(severity, text, window, cx);
         }
         if !(plan.add_bookmark || plan.set_password || plan.forget_password) {
             return;
@@ -1248,10 +1689,9 @@ impl Explorer {
         let file = self.bookmarks.path().map(Path::to_path_buf);
         let handle =
             (plan.set_password || plan.forget_password).then(|| self.store_handle(window, cx));
-        let label = uri.label(None);
         let job = cx.background_executor().spawn(async move {
             let added = match (&file, plan.add_bookmark) {
-                (Some(file), true) => Some(bookmarks::add_network(file, &uri, Some(&label))),
+                (Some(file), true) => Some(bookmarks::add_network(file, &uri, name.as_deref())),
                 _ => None,
             };
             let keyring = handle.map(|handle| {
@@ -1312,8 +1752,47 @@ impl Explorer {
         self.open_mount_prompt(prompt, window, cx);
     }
 
+    /// During a connection test gio's question must show over the form: the
+    /// form is set aside (its fields keep their values) and comes back when
+    /// the question is gone.
+    fn stash_connect_dialog(&mut self) {
+        let testing = matches!(
+            self.network.attempt.as_ref().map(|attempt| &attempt.goal),
+            Some(Goal::Test(_))
+        );
+        let open = matches!(
+            self.dialogs.current().map(|dialog| &dialog.action),
+            Some(DialogAction::Connect(_))
+        );
+        if testing
+            && open
+            && let Some(DialogState {
+                action: DialogAction::Connect(dialog),
+                ..
+            }) = self.dialogs.close()
+        {
+            self.network.test_stash = Some(*dialog);
+        }
+    }
+
+    /// Puts the form back after gio's question during a test.
+    fn restore_connect_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.network.test_stash.take() {
+            self.offer_dialog(
+                DialogState::new(
+                    DialogKind::Connect,
+                    &[],
+                    DialogAction::Connect(Box::new(dialog)),
+                ),
+                window,
+                cx,
+            );
+        }
+    }
+
     /// Shows gio's question; the answer is sent when it is given.
     fn open_mount_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        self.stash_connect_dialog();
         let Some(host) = self.network.connecting().map(str::to_owned) else {
             return;
         };
@@ -1412,6 +1891,7 @@ impl Explorer {
                 .control
                 .answer(Answer::Line(Secret::from_string(text)));
         }
+        self.restore_connect_dialog(window, cx);
     }
 
     /// A button of a question: the choice goes to gio.
@@ -1432,6 +1912,7 @@ impl Explorer {
         if let Some(attempt) = &self.network.attempt {
             attempt.session.control.answer(Answer::Choice(number));
         }
+        self.restore_connect_dialog(window, cx);
     }
 
     /// Cancel on a prompt, or the sidebar's "Connecting…" row: kills gio.
@@ -1449,6 +1930,7 @@ impl Explorer {
         let Some(attempt) = self.network.attempt.take() else {
             // A connect still reading the saved password: forget it.
             if let Some(label) = self.network.cancel_pending() {
+                self.network.test = None;
                 self.say(
                     Severity::Info,
                     format!("Cancelled connecting to {label}"),
@@ -1464,8 +1946,13 @@ impl Explorer {
         if self.dialogs.discard_mount_prompts(Instant::now()) {
             self.dialog_closed(window, cx);
         }
+        if matches!(attempt.goal, Goal::Test(_)) {
+            self.network.test = None;
+        }
+        self.restore_connect_dialog(window, cx);
         let verb = match attempt.goal {
             Goal::Connect(_) => "connecting to",
+            Goal::Test(_) => "testing",
             Goal::Unlock(_) => "unlocking",
         };
         self.say(
@@ -1492,13 +1979,19 @@ impl Explorer {
         } = &attempt;
         let shown = *shown;
         match (outcome, goal) {
+            (outcome, Goal::Test(uri)) => {
+                let done = test_finish(&outcome, false, label);
+                self.network.test = done.status;
+                if done.unmount {
+                    self.unmount_tested(uri, window, cx);
+                }
+            }
             (MountOutcome::Cancelled, _) => {}
-            (MountOutcome::Failed(message), Goal::Connect(_)) => self.say(
-                Severity::Error,
-                format!("Could not connect to {label}: {message}"),
-                window,
-                cx,
-            ),
+            (MountOutcome::Failed(message), Goal::Connect(uri)) => {
+                // The server is saved all the same, to be edited.
+                let saving = saving_failed(&attempt, uri, &message);
+                self.save_server(saving, window, cx);
+            }
             (MountOutcome::Failed(message), Goal::Unlock(target)) => {
                 self.unlock_failed(target, label, message, window, cx);
             }
@@ -1510,6 +2003,126 @@ impl Explorer {
                 self.open_unlocked(target, label, shown, window, cx);
             }
         }
+        self.restore_connect_dialog(window, cx);
+    }
+
+    /// A test mounted the server only to see that it works: unmounts it
+    /// again, off the UI thread, through `gio mount -u`.
+    fn unmount_tested(&mut self, uri: &ServerUri, window: &Window, cx: &mut Context<Self>) {
+        let (Some(gio), Some(root)) = (self.gio(), gvfs_root_from_env()) else {
+            return;
+        };
+        let uri = uri.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { unmount_mounted(&gio, &root, &uri) });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = job.await;
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                if let Err(message) = done {
+                    let text = format!("The connection works, but unmounting it failed: {message}");
+                    this.say(Severity::Warning, text, window, cx);
+                }
+            }) {
+                log::debug!("the explorer closed before the test was unmounted: {closed}");
+            }
+        })
+        .detach();
+    }
+
+    /// "Rename…" of a saved server: asks for the name the sidebar shows.
+    pub(crate) fn rename_network_bookmark(
+        &mut self,
+        bookmark: NetworkBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hint = bookmark.uri.label(None);
+        let input = self.network_input(
+            |action, input| matches!(action, DialogAction::RenameServer(state) if state.input == *input),
+            move |input, window, cx| input.set_placeholder(hint, window, cx),
+            window,
+            cx,
+        );
+        let current = bookmark.title.clone().unwrap_or_default();
+        input.update(cx, |input, cx| input.set_value(current, window, cx));
+        let field = input.clone();
+        self.offer_dialog(
+            DialogState::new(
+                DialogKind::RenameServer,
+                &[],
+                DialogAction::RenameServer(RenameServerDialog {
+                    uri: bookmark.uri,
+                    input,
+                }),
+            ),
+            window,
+            cx,
+        );
+        cx.defer_in(window, move |_this, window, cx| {
+            field.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+        });
+    }
+
+    /// Confirming "Rename…": writes the label on the server's bookmark line.
+    /// An empty name clears it. The keyring entry is not touched: the label is
+    /// not part of its key.
+    pub(crate) fn confirm_rename_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DialogAction::RenameServer(dialog)) =
+            self.dialogs.current().map(|dialog| dialog.action.clone())
+        else {
+            return;
+        };
+        let typed = dialog.input.read(cx).value().trim().to_owned();
+        self.dialogs.close();
+        self.dialog_closed(window, cx);
+        let uri = dialog.uri;
+        for bookmark in &mut self.network.bookmarks {
+            if bookmark.uri.same_as(&uri) {
+                bookmark.title = (!typed.is_empty()).then(|| typed.clone());
+            }
+        }
+        cx.notify();
+        let Some(file) = self.bookmarks.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let write = cx
+            .background_executor()
+            .spawn(async move { bookmarks::rename_network(&file, &uri, &typed) });
+        cx.spawn_in(window, async move |this, cx| {
+            let written = write.await;
+            if let Err(closed) = this.update_in(cx, |this, window, cx| {
+                if let Err(error) = written {
+                    log::warn!("the GTK bookmarks were not written: {error}");
+                    let text = format!("Could not rename the server ({error})");
+                    this.say(Severity::Error, text, window, cx);
+                }
+                this.attach_bookmark_watch();
+                this.reload_favorites(cx);
+            }) {
+                log::debug!("the explorer closed before the server was renamed: {closed}");
+            }
+        })
+        .detach();
+    }
+
+    /// The form's Connect button on an edited server: saves, then connects.
+    pub(crate) fn connect_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_edit(true, window, cx);
+    }
+
+    /// Cancel or Escape on the form: stops a running test too.
+    pub(crate) fn cancel_connect_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let testing = self.network.test == Some(TestStatus::Running);
+        self.network.test_stash = None;
+        if testing {
+            self.cancel_mount(None, window, cx);
+        }
+        self.network.test = None;
+        cx.notify();
     }
 
     /// "Unlock and mount": validates `path` against the device listing,
@@ -1560,6 +2173,7 @@ impl Explorer {
                 self.network.attempt = Some(Attempt {
                     goal: Goal::Unlock(target),
                     label: label.clone(),
+                    name: None,
                     // A passphrase is never kept: no policy, no saving.
                     policy: PasswordPolicy::default(),
                     remember: Remember::Unchanged,
@@ -1952,6 +2566,8 @@ mod tests {
             commands(true),
             [
                 (MenuCommand::ConnectBookmark, true),
+                (MenuCommand::EditBookmark, true),
+                (MenuCommand::RenameBookmark, true),
                 (MenuCommand::RemoveBookmark, true)
             ]
         );
@@ -1959,9 +2575,11 @@ mod tests {
             commands(false),
             [
                 (MenuCommand::ConnectBookmark, false),
+                (MenuCommand::EditBookmark, true),
+                (MenuCommand::RenameBookmark, true),
                 (MenuCommand::RemoveBookmark, true)
             ],
-            "without gio only Connect is disabled: the bookmark can still go"
+            "without gio only Connect is disabled: the bookmark can still be edited, renamed or go"
         );
     }
 
@@ -2343,6 +2961,7 @@ mod tests {
         Attempt {
             goal: Goal::Connect(target.clone()),
             label: target.label(None),
+            name: None,
             typed_given: typed.is_some(),
             policy: PasswordPolicy::new(typed, None),
             remember: Remember::Yes,
@@ -2461,6 +3080,133 @@ mod tests {
         assert!(saving.delivered.is_none() && saving.other_user);
         assert!(!save_plan(saving.remember, &[], &target, false).set_password);
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_test_unmounts_only_what_it_mounted_and_saves_nothing() {
+        let works = test_finish(&MountOutcome::Mounted, false, "nas");
+        assert_eq!(
+            works,
+            TestFinish {
+                status: Some(TestStatus::Works("Connection to nas works".to_owned())),
+                unmount: true
+            }
+        );
+        let before = test_finish(&MountOutcome::Mounted, true, "nas");
+        assert!(!before.unmount, "a mount that was there stays");
+        assert!(matches!(before.status, Some(TestStatus::Works(_))));
+        let failed = test_finish(&MountOutcome::Failed("denied".to_owned()), false, "nas");
+        assert_eq!(failed.status, Some(TestStatus::Failed("denied".to_owned())));
+        assert!(!failed.unmount);
+        let cancelled = test_finish(&MountOutcome::Cancelled, false, "nas");
+        assert_eq!((cancelled.status, cancelled.unmount), (None, false));
+    }
+
+    #[test]
+    fn a_failed_connect_saves_the_server_and_with_remember_the_password() {
+        let target = uri("sftp://bob@h/srv");
+        let yes = failure_plan(Remember::Yes, &[], &target, true);
+        assert_eq!(
+            yes,
+            SavePlan {
+                add_bookmark: true,
+                set_password: true,
+                forget_password: false
+            }
+        );
+        let no_password = failure_plan(Remember::Yes, &[], &target, false);
+        assert!(no_password.add_bookmark && !no_password.set_password);
+        let unticked = failure_plan(Remember::No, &[], &target, true);
+        assert_eq!(
+            unticked,
+            SavePlan {
+                add_bookmark: true,
+                set_password: false,
+                forget_password: false
+            },
+            "saved without a password"
+        );
+        let guest = failure_plan(Remember::Unchanged, &[], &target, true);
+        assert!(guest.add_bookmark && !guest.set_password);
+    }
+
+    #[test]
+    fn a_failed_connect_never_duplicates_a_saved_server_and_unticking_still_forgets() {
+        let known = [saved("sftp://bob@h:22/srv")];
+        let target = uri("sftp://bob@h/srv");
+        assert!(!failure_plan(Remember::Yes, &known, &target, true).add_bookmark);
+        assert!(failure_plan(Remember::No, &known, &target, true).forget_password);
+        assert!(!failure_plan(Remember::Unchanged, &known, &target, false).forget_password);
+    }
+
+    #[test]
+    fn a_failed_attempt_saves_what_was_typed_only_with_remember() {
+        let dir = scratch_dir("failed-save");
+        let gio = fake_gio(&dir, "echo 'gio: denied' >&2; exit 2");
+        let target = server("sftp://bob@h/srv");
+        let mut failing = attempt(&gio, &target, Some("typed-pw"));
+        let MountOutcome::Failed(message) = run(&mut failing, &|_| "") else {
+            panic!("the mount fails");
+        };
+        let saving = saving_failed(&failing, &target, &message);
+        assert_eq!(
+            saving
+                .delivered
+                .as_ref()
+                .map(secrecy::ExposeSecret::expose_secret),
+            Some("typed-pw"),
+            "as typed, though gio never checked it"
+        );
+        let plan = failure_plan(saving.remember, &[], &target, saving.delivered.is_some());
+        assert!(plan.add_bookmark && plan.set_password);
+        failing.remember = Remember::No;
+        let unticked = saving_failed(&failing, &target, &message);
+        assert!(unticked.delivered.is_none());
+        let plan = failure_plan(unticked.remember, &[], &target, false);
+        assert!(plan.add_bookmark && !plan.set_password);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_failed_attempt_keeps_the_account_rules() {
+        let dir = scratch_dir("failed-rules");
+        let gio = fake_gio(
+            &dir,
+            "printf 'User: '\nread user\nprintf 'Password: '\nread pass\necho 'gio: denied' >&2\nexit 2",
+        );
+        let target = server("sftp://h/srv");
+        let mut other = attempt(&gio, &target, Some("typed-pw"));
+        let answers = |prompt: &Prompt| match prompt.kind() {
+            Some(fileflux::core::network::PromptKind::User) => "ann",
+            _ => "ann-pw",
+        };
+        let MountOutcome::Failed(message) = run(&mut other, &answers) else {
+            panic!("the mount fails");
+        };
+        let saving = saving_failed(&other, &target, &message);
+        assert!(
+            saving.delivered.is_none(),
+            "another user's password is not saved"
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn the_failure_notice_names_the_server_and_says_how_to_change_it() {
+        assert_eq!(
+            failed_connect_notice("nas", "Permission denied."),
+            "Could not connect to nas: Permission denied. The server was saved; use Edit\u{2026} to change it."
+        );
+    }
+
+    #[test]
+    fn the_loaded_password_equals_only_itself() {
+        let one = LoadedPassword(Arc::new(SecretString::from("a".to_owned())));
+        assert_eq!(one, one.clone());
+        assert_ne!(
+            one,
+            LoadedPassword(Arc::new(SecretString::from("a".to_owned())))
+        );
     }
 
     #[test]

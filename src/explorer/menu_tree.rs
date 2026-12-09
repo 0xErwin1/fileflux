@@ -109,6 +109,8 @@ fn command_icon(command: MenuCommand) -> Option<gpui_kit_assets::IconName> {
         MenuCommand::Unlock => IconName::Lock,
         MenuCommand::ConnectToServer | MenuCommand::ConnectBookmark => IconName::Network,
         MenuCommand::RemoveBookmark => IconName::StarFill,
+        MenuCommand::RenameBookmark => IconName::Pencil,
+        MenuCommand::EditBookmark => IconName::Settings2,
         MenuCommand::Unmount | MenuCommand::Eject => IconName::Eject,
         MenuCommand::AnalyzeDiskUsage => IconName::ChartPie,
         MenuCommand::SearchOption(SearchOption::MatchCase) => IconName::CaseSensitive,

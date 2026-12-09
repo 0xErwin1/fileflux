@@ -1044,6 +1044,7 @@ impl Explorer {
         }
         match self.dialogs.current().map(|dialog| &dialog.action) {
             Some(DialogAction::Connect(_)) => return self.confirm_connect(window, cx),
+            Some(DialogAction::RenameServer(_)) => return self.confirm_rename_server(window, cx),
             Some(DialogAction::MountPrompt(_)) => return self.confirm_mount_prompt(window, cx),
             _ => {}
         }
@@ -1076,6 +1077,7 @@ impl Explorer {
             | DialogAction::SelectPattern(_)
             | DialogAction::RenameFavorite(_)
             | DialogAction::Connect(_)
+            | DialogAction::RenameServer(_)
             | DialogAction::MountPrompt(_) => return,
             DialogAction::DeviceWhenIdle(plan) => {
                 self.queue_device_plan(plan, window, cx);
@@ -1104,6 +1106,9 @@ impl Explorer {
             return;
         };
         self.dialog_closed(window, cx);
+        if matches!(dialog.action, DialogAction::Connect(_)) {
+            return self.cancel_connect_form(window, cx);
+        }
         if let DialogAction::MountPrompt(prompt) = dialog.action {
             // Cancel on gio's question stops connecting.
             return self.cancel_mount(Some(prompt), window, cx);
@@ -1789,6 +1794,8 @@ impl Explorer {
                 MenuCommand::RemoveBookmark => {
                     self.remove_network_bookmark(bookmark.uri, window, cx)
                 }
+                MenuCommand::RenameBookmark => self.rename_network_bookmark(bookmark, window, cx),
+                MenuCommand::EditBookmark => self.edit_network_bookmark(bookmark, window, cx),
                 _ => {}
             };
         }
@@ -1833,7 +1840,10 @@ impl Explorer {
                 }
             }
             MenuCommand::ConnectToServer => self.connect_to_server(window, cx),
-            MenuCommand::ConnectBookmark | MenuCommand::RemoveBookmark => {}
+            MenuCommand::ConnectBookmark
+            | MenuCommand::RemoveBookmark
+            | MenuCommand::RenameBookmark
+            | MenuCommand::EditBookmark => {}
             MenuCommand::RenameFavorite
             | MenuCommand::MoveFavoriteUp
             | MenuCommand::MoveFavoriteDown => {}

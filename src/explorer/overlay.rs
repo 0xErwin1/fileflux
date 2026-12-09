@@ -198,6 +198,13 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
         DialogAction::Connect(state) => Some(state),
         _ => None,
     };
+    let rename_server = match &dialog.action {
+        DialogAction::RenameServer(state) => Some(state),
+        _ => None,
+    };
+    // A connect or a test running: the form's buttons wait for it.
+    let working = connect.is_some() && this.network.connecting().is_some();
+    let editing = connect.is_some_and(|state| state.editing.is_some());
     let prompt = match &dialog.action {
         DialogAction::MountPrompt(state) => Some(state),
         _ => None,
@@ -212,6 +219,7 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
         || pattern.is_some()
         || rename_favorite.is_some()
         || connect.is_some()
+        || rename_server.is_some()
         || prompt.is_some()
         || matches!(
             dialog.kind,
@@ -243,6 +251,14 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
             Input::new(&state.input)
                 .id("explorer-select-pattern-input")
                 .aria_label("Name pattern")
+                .w_full()
+                .small()
+        }))
+        // "Rename…" of a saved server: the name the sidebar shows.
+        .children(rename_server.map(|state| {
+            Input::new(&state.input)
+                .id("explorer-rename-server-input")
+                .aria_label("Server name")
                 .w_full()
                 .small()
         }))
@@ -434,6 +450,20 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
         .flex()
         .items_center()
         .gap(Spacing::MD)
+        .children(connect.map(|_| {
+            let test_weak = weak.clone();
+            Button::new("explorer-connect-test", "Test connection")
+                .secondary()
+                .disabled(working)
+                .on_click(move |_event, window, cx| {
+                    if let Err(error) = test_weak.update(cx, |this, cx| {
+                        this.test_connection(window, cx);
+                    }) {
+                        log::debug!("the dialog outlived its explorer: {error}");
+                    }
+                })
+        }))
+        .child(div().flex_1())
         .child(
             Button::new("explorer-dialog-cancel", "Cancel")
                 .secondary()
@@ -451,21 +481,44 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
                 .focus_handle(focus)
                 .on_click(press(choice))
         }))
+        // An edited server saves with the primary button; Connect saves and
+        // connects.
+        .children(editing.then(|| {
+            let connect_weak = weak.clone();
+            Button::new("explorer-connect-edited", "Connect")
+                .secondary()
+                .disabled(working)
+                .on_click(move |_event, window, cx| {
+                    if let Err(error) = connect_weak.update(cx, |this, cx| {
+                        this.connect_edited(window, cx);
+                    }) {
+                        log::debug!("the dialog outlived its explorer: {error}");
+                    }
+                })
+        }))
         .child(
             {
-                let confirm = Button::new("explorer-dialog-confirm", text.confirm);
+                let confirm = Button::new(
+                    "explorer-dialog-confirm",
+                    if editing { "Save" } else { text.confirm },
+                );
                 if calm {
                     confirm.primary()
                 } else {
                     confirm.danger()
                 }
             }
-            .disabled(!armed || question)
+            .disabled(!armed || question || working)
             .focus_handle(&this.dialog_confirm_focus)
             .on_click(press(DialogChoice::Confirm)),
         );
 
-    let modal = Modal::new(text.title.clone()).id("explorer-dialog");
+    let title = if editing {
+        "Edit server".into()
+    } else {
+        text.title.clone()
+    };
+    let modal = Modal::new(title).id("explorer-dialog");
     let modal = if connect.is_some() {
         modal.width(px(760.0))
     } else {
@@ -473,7 +526,7 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
     };
     let modal = if secret_prompt {
         modal.icon(icon(gpui_kit_assets::IconName::Lock))
-    } else if connect.is_some() || prompt.is_some() {
+    } else if connect.is_some() || prompt.is_some() || rename_server.is_some() {
         modal.icon(icon(gpui_kit_assets::IconName::Network))
     } else if pattern.is_some() {
         modal.icon(icon(gpui_kit_assets::IconName::SquareCheck))

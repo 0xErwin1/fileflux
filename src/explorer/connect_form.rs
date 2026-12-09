@@ -13,7 +13,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
 };
 
-use super::network::{ConnectDialog, ConnectFlag};
+use super::network::{ConnectDialog, ConnectFlag, TestStatus};
 use super::view::Explorer;
 
 /// The caption under Remember password while the keyring is unknown.
@@ -74,6 +74,7 @@ pub(crate) fn layout(protocol: Protocol, guest: bool) -> FormLayout {
 /// The greyed examples of every field: the one place they are written.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Placeholders {
+    pub(crate) name: &'static str,
     pub(crate) host: &'static str,
     pub(crate) port: String,
     pub(crate) share: &'static str,
@@ -85,6 +86,7 @@ pub(crate) struct Placeholders {
 /// The examples for `protocol`.
 pub(crate) fn placeholders(protocol: Protocol) -> Placeholders {
     Placeholders {
+        name: "Optional: shown in the sidebar",
         host: match protocol {
             Protocol::Smb | Protocol::Dav => "nas.local",
             Protocol::Davs | Protocol::Nextcloud => "cloud.example.org",
@@ -321,6 +323,7 @@ pub(crate) fn render(
         .flex()
         .flex_col()
         .gap(Spacing::MD)
+        .child(field("Name", "explorer-connect-name", &state.name, None))
         .child(labelled(
             "Protocol",
             div().child(state.menu.clone()).into_any_element(),
@@ -465,12 +468,26 @@ pub(crate) fn render(
                 .text_color(colors.strong)
                 .child(preview(&form)),
         );
+    // The connection test's result, or what is running.
+    let status = this.network.test.as_ref().map(|status| {
+        let (text, color) = match status {
+            TestStatus::Running => ("Testing the connection\u{2026}".to_owned(), colors.muted),
+            TestStatus::Works(text) => (text.clone(), colors.success),
+            TestStatus::Failed(message) => (message.clone(), colors.danger),
+        };
+        div()
+            .id("explorer-connect-status")
+            .text_size(px(12.0))
+            .text_color(color)
+            .child(text)
+    });
     div()
         .flex()
         .flex_col()
         .gap(Spacing::MD)
         .child(div().flex().gap(Spacing::MD).child(left).child(right))
         .child(address)
+        .children(status)
         .into_any_element()
 }
 
