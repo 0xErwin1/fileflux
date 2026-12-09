@@ -375,6 +375,26 @@ impl Protocol {
         }
     }
 
+    /// The protocol of a saved address: Nextcloud when it is the WebDAV path
+    /// the form derives from a user name.
+    #[must_use]
+    pub fn of(uri: &ServerUri) -> Self {
+        ServerForm::from_uri(uri).protocol
+    }
+
+    /// The one-word name a server card shows under its title.
+    #[must_use]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Sftp => "SFTP",
+            Self::Smb => "SMB",
+            Self::Ftp => "FTP",
+            Self::Ftps => "FTPS",
+            Self::Dav | Self::Davs => "WebDAV",
+            Self::Nextcloud => "Nextcloud",
+        }
+    }
+
     /// The scheme the protocol connects with.
     #[must_use]
     pub fn scheme(self) -> Scheme {
@@ -864,6 +884,115 @@ fn name_matches(uri: &ServerUri, name: &str) -> bool {
                 None => kind == "smb-server" && host_is("server") && user_ok,
             }
         }
+    }
+}
+
+/// The server a gvfs mount directory name (`scheme:key=value,...`) stands
+/// for, with the path the mount itself covers: the share of an smb mount, the
+/// prefix of a WebDAV one, none for the rest. `None` for a phone, a camera or
+/// a name that is not a network server.
+#[must_use]
+pub fn mount_uri(name: &str) -> Option<ServerUri> {
+    let (kind, fields) = gvfs_fields(name)?;
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty())
+    };
+    let host =
+        |key: &str| field(key).map(|host| host.trim_matches(['[', ']']).to_ascii_lowercase());
+    let port = field("port").and_then(|port| port.parse::<u16>().ok());
+    let user = field("user").map(str::to_owned);
+    let (scheme, host, port, user, path) = match kind {
+        "sftp" => (Scheme::Sftp, host("host")?, port, user, String::new()),
+        "ftp" => (Scheme::Ftp, host("host")?, port, user, String::new()),
+        "dav" => {
+            let scheme = if field("ssl") == Some("true") {
+                Scheme::Davs
+            } else {
+                Scheme::Dav
+            };
+            let prefix = field("prefix").unwrap_or_default().to_owned();
+            (scheme, host("host")?, port, user, prefix)
+        }
+        "smb-share" | "smb-server" => {
+            let user = match (field("domain"), user) {
+                (Some(domain), Some(user)) => Some(format!("{domain};{user}")),
+                (_, user) => user,
+            };
+            let share = field("share").map(|share| format!("/{share}"));
+            (
+                Scheme::Smb,
+                host("server")?,
+                None,
+                user,
+                share.unwrap_or_default(),
+            )
+        }
+        _ => return None,
+    };
+    Some(ServerUri {
+        scheme,
+        user,
+        host,
+        port,
+        path,
+    })
+}
+
+impl ServerUri {
+    /// The address of the gvfs mount this server's connection makes: the
+    /// folders below an sftp or ftp mount are not part of it, an smb mount is
+    /// its share and a WebDAV mount is its whole path.
+    fn mount_root(&self) -> Self {
+        let path = match self.scheme {
+            Scheme::Smb => self
+                .path
+                .split('/')
+                .find(|segment| !segment.is_empty())
+                .map(|share| format!("/{}", decode(share)))
+                .unwrap_or_default(),
+            Scheme::Dav | Scheme::Davs => decode(&self.path),
+            Scheme::Sftp | Scheme::Ftp | Scheme::Ftps => String::new(),
+        };
+        Self {
+            path,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the gvfs mount directory `name` is this saved server: the
+    /// same account by [`Self::same_as`] on the mount's own address. A server
+    /// saved without a user matches whichever account gio mounted, a share
+    /// name is not case sensitive, and gvfs names ftp and ftps alike.
+    #[must_use]
+    pub fn is_mounted_as(&self, name: &str) -> bool {
+        let Some(mount) = mount_uri(name) else {
+            return false;
+        };
+        let mut server = self.mount_root();
+        let mut mount = Self {
+            path: decode(&mount.path),
+            user: mount.user.filter(|_| server.user.is_some()),
+            ..mount
+        };
+        // The trailing slash and (for smb) the case of the share are not part
+        // of which server it is.
+        for uri in [&mut server, &mut mount] {
+            uri.path = uri.path.trim_end_matches('/').to_owned();
+            if uri.scheme == Scheme::Smb {
+                uri.path.make_ascii_lowercase();
+            }
+            if uri.scheme == Scheme::Ftps {
+                uri.port = uri
+                    .port
+                    .filter(|port| Some(*port) != Scheme::Ftps.default_port());
+                uri.scheme = Scheme::Ftp;
+            }
+        }
+        server.same_as(&mount)
     }
 }
 

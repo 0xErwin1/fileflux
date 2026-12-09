@@ -96,6 +96,20 @@ impl Usage {
         self.used_fraction() > HIGH_USAGE
     }
 
+    /// The used share as a whole percent, e.g. `48%`: what the device row
+    /// shows beside the name. Integer arithmetic, so a half rounds up the
+    /// same way on every machine.
+    pub fn percent_label(&self) -> String {
+        let used = u128::from(self.total.saturating_sub(self.free));
+        let total = u128::from(self.total).max(1);
+        format!("{}%", (used * 100 + total / 2) / total)
+    }
+
+    /// The free space alone, e.g. `260 GB free`: the device row's last line.
+    pub fn free_label(&self) -> String {
+        format!("{} free", format_bytes(self.free))
+    }
+
     /// The sidebar line, e.g. `188 GB free of 498 GB`.
     pub fn label(&self) -> String {
         format!(
@@ -1308,6 +1322,37 @@ tmpmount /run/temp tmpfs rw 0 0\n";
             "19.8 GB free of 32 GB"
         );
         Ok(())
+    }
+
+    /// The sidebar device row: the used share as a whole percent beside the
+    /// name, and the free space alone under the bar.
+    #[test]
+    fn the_device_row_shows_a_percent_used_and_n_free() {
+        let usage = |total, free| Usage { total, free };
+        let shown = |usage: Usage| (usage.percent_label(), usage.free_label());
+        assert_eq!(
+            shown(usage(500_000_000_000, 260_000_000_000)),
+            ("48%".to_owned(), "260 GB free".to_owned())
+        );
+        assert_eq!(
+            shown(usage(1000, 0)),
+            ("100%".to_owned(), "0 B free".to_owned())
+        );
+        assert_eq!(
+            shown(usage(1000, 1000)),
+            ("0%".to_owned(), "1 KB free".to_owned())
+        );
+        // Rounded to the nearest percent; the bar is not rounded.
+        assert_eq!(usage(1000, 995).percent_label(), "1%");
+        assert_eq!(usage(1000, 996).percent_label(), "0%");
+        // The warning colour starts above 85 %, and the label never hides it.
+        assert!(usage(1000, 140).is_high());
+        assert_eq!(usage(1000, 140).percent_label(), "86%");
+        // The old line is unchanged for the callers that still use it.
+        assert_eq!(
+            usage(32_000_000_000, 19_800_000_000).label(),
+            "19.8 GB free of 32 GB"
+        );
     }
 
     #[test]

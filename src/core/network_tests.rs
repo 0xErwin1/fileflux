@@ -15,7 +15,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::{
     Answer, FormField, MountEvent, MountOutcome, MountSession, PasswordPolicy, Prompt, PromptKind,
     PromptReply, PromptScanner, Protocol, Scheme, Secret, ServerForm, ServerUri, UriError,
-    build_uri, mount_target, mounted_name, preview, spawn_mount, spawn_unlock, wait_for_mount,
+    build_uri, mount_target, mount_uri, mounted_name, preview, spawn_mount, spawn_unlock,
+    wait_for_mount,
 };
 use crate::core::bookmarks::{self, NetworkBookmark};
 use crate::core::devices::{self, UnlockTarget, unlock_target};
@@ -964,6 +965,114 @@ fn a_port_and_an_ipv6_host_match_their_mount() {
     assert!(mounted_name(&uri("sftp://[::1]:2222/"), &list).is_some());
     assert!(mounted_name(&uri("sftp://[::1]/"), &list).is_none());
     assert!(mounted_name(&uri("ftp://h:2121/"), &list).is_some());
+}
+
+/// The address a gvfs mount directory name stands for, as the server it is.
+#[test]
+fn a_gvfs_name_is_read_back_as_a_server_address() {
+    let read = |name: &str| mount_uri(name).map(|found| found.to_string());
+    assert_eq!(
+        read("dav:host=drive.example.com,ssl=true,user=ivan,prefix=%2Fremote.php%2Fwebdav")
+            .as_deref(),
+        Some("davs://ivan@drive.example.com/remote.php/webdav")
+    );
+    assert_eq!(
+        read("dav:host=h,port=8080").as_deref(),
+        Some("dav://h:8080")
+    );
+    assert_eq!(
+        read("sftp:host=NAS,user=bob,port=2222").as_deref(),
+        Some("sftp://bob@nas:2222")
+    );
+    assert_eq!(
+        read("smb-share:domain=LAB,server=nas,share=media,user=bob").as_deref(),
+        Some("smb://LAB;bob@nas/media")
+    );
+    assert_eq!(read("smb-server:server=lab").as_deref(), Some("smb://lab"));
+    assert_eq!(
+        read("ftp:host=%5B%3A%3A1%5D").as_deref(),
+        Some("ftp://[::1]")
+    );
+    // Not a network server: a phone, a camera, a disk or a name that does not parse.
+    for other in [
+        "mtp:host=Pixel_8",
+        "gphoto2:host=cam",
+        "afc:host=x",
+        "sdb1",
+        "dav:ssl=true",
+    ] {
+        assert_eq!(read(other), None, "{other}");
+    }
+}
+
+/// S11: a saved server is the one a mount belongs to when it is the same
+/// account (`ServerUri::same_as` on the mount's address).
+#[test]
+fn a_saved_server_matches_the_mount_of_its_account() {
+    let matches = |server: &str, name: &str| uri(server).is_mounted_as(name);
+    let dav = "dav:host=drive.example.com,ssl=true,user=ivan,prefix=%2Fremote.php%2Fwebdav";
+    assert!(matches(
+        "davs://ivan@drive.example.com/remote.php/webdav",
+        dav
+    ));
+    assert!(
+        matches("davs://ivan@drive.example.com/remote.php/webdav/", dav),
+        "a trailing slash is the same server"
+    );
+    assert!(
+        !matches("davs://ivan@drive.example.com/other/path", dav),
+        "another WebDAV root on the same host is another server"
+    );
+    assert!(
+        !matches("dav://ivan@drive.example.com/remote.php/webdav", dav),
+        "plain dav"
+    );
+    assert!(
+        !matches("davs://eve@drive.example.com/remote.php/webdav", dav),
+        "another user"
+    );
+    // No user saved: whichever account gio mounted.
+    assert!(matches("davs://drive.example.com/remote.php/webdav", dav));
+
+    let sftp = "sftp:host=nas,user=bob";
+    assert!(matches("sftp://bob@nas/", sftp));
+    assert!(
+        matches("sftp://bob@nas/home/bob/projects", sftp),
+        "the folder inside an sftp mount is not part of the server"
+    );
+    assert!(
+        matches("sftp://bob@nas:22/", sftp),
+        "the default port is no port"
+    );
+    assert!(!matches("sftp://bob@nas:2222/", sftp));
+    assert!(!matches("sftp://alice@nas/", sftp));
+    assert!(!matches("sftp://bob@other/", sftp));
+    assert!(!matches("ftp://bob@nas/", sftp), "another protocol");
+
+    let smb = "smb-share:server=nas,share=Media";
+    assert!(
+        matches("smb://nas/media/Films", smb),
+        "the share is the mount"
+    );
+    assert!(!matches("smb://nas/other", smb));
+    assert!(
+        matches("ftps://u@h/", "ftp:host=h,user=u"),
+        "gvfs names ftp and ftps alike"
+    );
+    assert!(!matches("sftp://nas/", "mtp:host=nas"));
+}
+
+/// The protocol subtitle of a saved server's card.
+#[test]
+fn the_card_subtitle_names_the_protocol() {
+    let subtitle = |text: &str| Protocol::of(&uri(text)).short_label();
+    assert_eq!(subtitle("davs://h/x"), "WebDAV");
+    assert_eq!(subtitle("dav://h/"), "WebDAV");
+    assert_eq!(subtitle("sftp://h/"), "SFTP");
+    assert_eq!(subtitle("smb://h/s"), "SMB");
+    assert_eq!(subtitle("ftp://h/"), "FTP");
+    assert_eq!(subtitle("ftps://h/"), "FTPS");
+    assert_eq!(subtitle("davs://u@h/remote.php/dav/files/u/"), "Nextcloud");
 }
 
 #[test]
