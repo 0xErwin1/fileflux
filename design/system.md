@@ -385,74 +385,87 @@ section label 24 px above and 8 px below its list, 16 px inside the island
 (`sidebar.rs:146-157`); the findings panel draws the same label for `Selection`,
 `Worth a look` and `Marked` inside its own 14 px padding and 14 px gaps
 (`src/explorer/usage/panel.rs:208-222`, 11 px / 400 on an 18 px line). This is the
-label for every artboard heading that is not a title or a table header.
+label for every artboard heading that is not a title or a table header, except inside the
+sidebar, whose section headers are the uppercase fold buttons of the Sidebar pattern.
 
-### Sidebar — `src/explorer/sidebar.rs:86-112`
+### Sidebar — `src/explorer/sidebar.rs`, artboard `design/sidebar-refresh/01-cards-and-device-group.html`
+
+The authoritative sidebar pattern: artboard `01` of the sidebar refresh
+(`odd/tasks/connect-server-form.md`, S11–S14), implemented in `sidebar.rs`. Artboard `02`
+(flat server rows, Unmounted as a section) is the alternative that was not adopted; it
+stays documented in its own entry below.
 
 290 px default (range 200–600, `src/core/settings.rs:58`), resizable through a 6 px
-handle in the gutter (`sidebar.rs:1124-1135`). Inside, in order:
+handle in the gutter (`sidebar.rs`, `resize_handle`). Inside, in order:
 
-- Header: 48 px row, 14 px inset, one 30×30 ghost icon button (`sidebar.rs:166-186`).
-- Section label: the Section label pattern, 24 px above and 8 px below, 16 px inset
-  (`sidebar.rs:146-157`).
+- Header: 48 px row, 14 px inset, one 30×30 ghost icon button (`hamburger_row`).
+- Section header (`sidebar-section-header-row`, `sidebar-section-header`): the one sidebar
+  heading, uppercase Archivo 600 at the header size (12 px by default), 0.08em tracking,
+  `--muted`, 16 px inset, 12 px above the row, a row of `header × 1.5 + 14` px. The whole row is a
+  button (`FoldToggle`): the title at the left, a 14 px chevron at the right, down while
+  open and right while folded. Network adds a 24×24 ghost `+` button
+  (`sidebar-section-add`, opens Connect to Server) before the chevron. A folded header shows
+  the section's item count in mono (`section-count`). Click, Enter and Space toggle it;
+  hover is a wash, keyboard focus is the ring. The state is saved in settings
+  (`collapsed_sections`). This is the exception to rule 6 below; it supersedes the Section
+  label pattern inside the sidebar only.
 - Nav row: `ListRow` with the 2 px bar, minimum height 26, 16 px side padding, 8 px gap,
-  15 px glyph (`--muted`, `--tint` when active), 13 px label, `--strong` when active
-  (`sidebar.rs:894-960, 1018-1060`).
-- Favorites empty state: a dashed 1 px `--line-2` box, 10 px/12 px padding, 12/17
-  `--muted` text, 16 px inset (`sidebar.rs:307-330`).
-- Network notice: 11 px `--muted` (`sidebar.rs:443-450`).
+  15 px glyph (`--muted`, `--tint` when active), label at the row size (14 px),
+  `--strong` when active (`row_shell`, `nav_row`). Favorites use the folder glyph.
+- Favorites empty state: a dashed 1 px `--line-2` box, 10 px/12 px padding, caption-size
+  `--muted` text (13 px), 16 px inset.
+- Network notice: caption size `--muted`.
+- Server card (`server-card`): a 12 px-inset card with a 1 px `--line` border and an 8 px
+  cut at top-left and bottom-right (the `INPUT` cut), the network glyph, the name at the row
+  size and the protocol under it (`WebDAV`, `SFTP`, `SMB`, `FTP`, `FTPS`, `Nextcloud`) at the
+  caption size in `--muted`. A status dot (`server-status-dot`, an 8 px square with 4 px cuts,
+  the `KEYCAP` cut) is solid `--success` while the server is mounted and a hollow `--muted`
+  ring when it is not; while mounted an `unmount-button` (24×24 ghost, eject glyph) sits left
+  of it. Selected is the nav row rule on the card: a `--tint` wash plus a 2 px `--tint` edge,
+  while the active tab is inside the mount. The right-click menu is the bookmark's. A gvfs
+  mount of a saved server (same account by `ServerUri::same_as`) is only this card's
+  connected state and never a Devices row (S11); unsaved network mounts and phones stay in
+  Devices.
 - Analyzed row: 26 px, 16 px margin, 8 px padding, 8 px gap, 14 px `--info` pie glyph,
-  label `Disk usage · <name>` at 12 px, trailing state at `--muted`
-  (`sidebar.rs:275-305`).
-- Device row: a `ListRow` of auto height, 8 px vertical padding, 5 px gap; name line 13
-  px, `--strong`; a 3 px meter inset 25 px on `--raised`, `--info` or `--warning` fill;
-  an 11 px mono `N free of N` line; a 22×22 dots button that turns raised with a
-  `--line-2` border while its menu is open (`sidebar.rs:755-856`).
+  label `Disk usage · <name>` at the caption size, trailing state at `--muted`.
+- Device row (`device-row`, `device-meter`): a `ListRow` of auto height, 8 px vertical
+  padding, 5 px gap; the name and the used percent (mono, `--muted`) on one line, the name
+  `--strong`; a 4 px bar inset 25 px on `--raised` with an `--info` fill, or `--warning` from
+  85 % used; an `N free` line in mono (`--muted`); the eject button and a 22×22 dots button
+  that turns raised with a `--line-2` border while its menu is open. The percent, the bar and
+  `N free` are left out when `statvfs` gave no numbers.
+- Unmounted (`unmounted-group`, `unmounted-toggle`, `unmounted-row`): the devices that are not
+  mounted fold into one row at the bottom of Devices: the row-size label `Unmounted`, the count
+  in mono and a chevron, folded by default; its rows show the name with `Not mounted` (or
+  `Locked`) in mono, `--muted`.
+- Type scale: row, header, caption and mono sizes come from the Fileflux-local type scale
+  (`core::type_scale`, `[preferences.type_scale]`): defaults row 14, header 12, caption 13,
+  mono 12.5 at 100 % (Bolt's own 13, 11, 12 and 12), a global multiplier of 85–120 %. It
+  applies to the sidebar, list, grid and status bar text Fileflux sizes itself; Bolt's
+  components keep their sizes.
 
-Components: `Island`, `ListRow`, `Button` (ghost/icon-only), `Icon`, `Menu`.
+Components: `Island`, `ListRow`, `Button` (ghost/icon-only), `Chamfer`, `Icon`, `Menu`.
 
-### Sidebar refresh (proposed) — `design/sidebar-refresh/01-cards-and-device-group.html`, `02-flat-rows-unmounted-section.html`
+Deviations from the Section label pattern and the rules, adopted with artboard `01`:
 
-A proposal for `odd/tasks/connect-server-form.md` (S11–S14); nothing here is implemented
-and the app's Sidebar pattern above stays authoritative until the user chooses. Both
-artboards compose the Sidebar pattern's island, nav row, device row and 290 px width,
-and differ in structure: `01` draws saved servers as cards and keeps Unmounted as a
-collapsible row inside Devices; `02` draws servers as flat nav rows and makes Unmounted
-its own section, collapsed by default.
+1. Header face: uppercase Archivo 600, header size, 0.08em tracking, `--muted`, for the
+   sidebar only (Archivo Expanded is not used). Rule 6 names this exception.
+2. Device bar: 4 px high (the former meter was 3 px).
+3. Status dot: an 8 px square with 4 px cuts (`KEYCAP`), not a circle, to keep rule 1.
+4. Server card: 1 px `--line` border, 8 px cut (`INPUT`); a card is not a bare fill (rule 11).
+5. The type-scale panel (`type-scale-panel`, `type-scale-slider`) is artboard-only tuning
+   tooling, never app UI: a floating `--raised` surface with a 12 px cut. The app edits the same
+   scale in a Settings modal, designed separately.
 
-- Section header (`sidebar-section-header`): a button over the whole row with the title at the
-  left and a 14 px chevron at the right, 16 px inset; Network adds a 24×24 `+` ghost button
-  (`sidebar-section-add`, opens Connect to Server) before the chevron. The chevron
-  turns to point right when collapsed; a collapsed header shows the item count in mono
-  (`section-count`). Click, Enter and Space toggle it. The state is kept by the app in settings.
-- Server (`server-card` in `01`, `server-row` in `02`): name, protocol subtitle (`WebDAV`), a
-  status dot (`server-status-dot`: `--success` when connected, a hollow `--muted` ring when
-  not) and, only when connected, an `unmount-button` (24×24 ghost, eject glyph). A gvfs mount
-  of a saved server appears only here, not under Devices (S11). Selected is the nav row rule:
-  `--selected-item` wash plus a 2 px `--tint` edge.
-- Device row (`device-row`, `device-meter`): name and percent on one line (percent in mono,
-  `--muted`), the bar, then `N free` in mono. The bar is `--raised` with an `--info` fill, or
-  `--warning` from 85 %.
-- Unmounted: `unmounted-group` with an `unmounted-toggle` row and `unmounted-row`s
-  (`Not mounted` in mono, `--muted`) in `01`; the same rows under a section header in `02`.
-- Type scale: row text, section header, caption and mono sizes are set by CSS custom
-  properties on the artboard. The proposed defaults are row 14, header 12, caption 13,
-  mono 12.5 against today's 13, 11, 12 and 12 (S12); the app would implement them as a
-  Fileflux-local scale over Bolt.
+Departures of the implementation from the artboard: the hover wash of a card row is a
+rectangle (the card's cut corners are drawn by its outline, not clipped); and the
+`Connect to Server…` row that preceded the cards is gone, replaced by the header's `+`.
 
-Deviations, each a proposal pending the user's choice, not an adopted rule:
+### Sidebar alternative (not adopted) — `design/sidebar-refresh/02-flat-rows-unmounted-section.html`
 
-1. Header face: uppercase Archivo 600, 12 px, 0.08em tracking, `--muted`, for the sidebar only.
-   It would supersede rule 6 and the Section label pattern (11 px / 400, sentence case) in the sidebar.
-   Archivo Expanded is not used.
-2. Device bar: 4 px high, where the Sidebar pattern's meter is 3 px.
-3. Status dot: an 8 px square with 4 px cuts at top-left and bottom-right (`KEYCAP`), not a
-   circle, to keep rule 1.
-4. Server card: 1 px `--line` border, 12 px inset, 8 px cut at top-left and bottom-right
-   (`INPUT`); a card is not a bare fill (rule 11).
-5. Type-scale panel (`type-scale-panel`, `type-scale-slider`): artboard-only tuning tooling
-   (sliders, a global scale, a Copy as prompt button) drawn as a floating `--raised` surface
-   with a 12 px cut. It is never app UI and is not implemented.
+Artboard `02` draws saved servers as flat nav rows (`server-row`) with the protocol in mono at
+the right and Unmounted as its own section, collapsed by default, and shares the header, the
+device row and the type scale with `01`. It is an alternative: nothing of it is implemented.
 
 ### Explorer toolbar — `src/explorer/toolbar.rs:183-330`
 
@@ -819,7 +832,9 @@ section headings 11 px uppercase `--muted`, 1 px separators. Disabled rows at 45
    Archivo.
 6. Uppercase Archivo Expanded is Bolt's `Text::Label` role; Bolt uses it for menu section
    headings. The app draws it itself in one place, the treemap column header. Every
-   section label is the Section label pattern — 11 px / 400, sentence case, `--muted`.
+   section label is the Section label pattern — 11 px / 400, sentence case, `--muted` —
+   except the sidebar's section headers, the one exception: uppercase Archivo 600 (not
+   Expanded) at the header size, 0.08em tracking, `--muted` (Sidebar pattern).
 7. Icons are the bundled lucide set: 24 viewBox, stroke 2, `currentColor`, sized per
    component (13–16 px in controls, 14–15 px in rows).
 8. Density is the library's: 28 px rows, 30 px controls, 8 px gaps. A screen that needs
@@ -869,7 +884,7 @@ Every `data-component` value used by `design/refined-usage/01-08` and
 | `details-preview` | Details panel: preview box |
 | `details-subtitle` | Details panel: subtitle |
 | `details-title` | Details panel: title |
-| `device-meter` | Sidebar refresh (proposed): device row bar |
+| `device-meter` | Sidebar (app pattern): device row bar |
 | `device-row` | Sidebar (app pattern): device row |
 | `fact-row` | Details panel: fact row / Grid (definition list) |
 | `favorites-empty` | Sidebar (app pattern): Favorites empty state |
@@ -909,19 +924,19 @@ Every `data-component` value used by `design/refined-usage/01-08` and
 | `ring-chart-panel` | Ranked list and Rings chart (app pattern): chart column |
 | `scrim` | Modal (component): overlay |
 | `search-field` | Text field and search field (component) |
-| `section-count` | Sidebar refresh (proposed): item count of a collapsed section header |
+| `section-count` | Sidebar (app pattern): item count of a collapsed section header |
 | `segment` | SegmentedControl (component): one segment |
 | `segmented-control` | SegmentedControl (component) |
 | `select-trigger` | Select trigger (component) |
-| `server-card` | Sidebar refresh (proposed): saved server as a card |
-| `server-row` | Sidebar refresh (proposed): saved server as a flat nav row |
-| `server-status-dot` | Sidebar refresh (proposed): connected / not connected dot |
+| `server-card` | Sidebar (app pattern): saved server as a card |
+| `server-row` | Sidebar alternative `02` (not adopted): saved server as a flat nav row |
+| `server-status-dot` | Sidebar (app pattern): connected / not connected dot |
 | `share-bar` | Ranked list and Rings chart (app pattern): share bar |
 | `sidebar` | Sidebar (app pattern) |
-| `sidebar-section` | Sidebar refresh (proposed): collapsible section |
-| `sidebar-section-add` | Sidebar refresh (proposed): the + button of the Network header |
-| `sidebar-section-header` | Sidebar refresh (proposed): uppercase section header button with chevron |
-| `sidebar-section-header-row` | Sidebar refresh (proposed): the header row holding the header button and the + button |
+| `sidebar-section` | Sidebar (app pattern): collapsible section |
+| `sidebar-section-add` | Sidebar (app pattern): the + button of the Network header |
+| `sidebar-section-header` | Sidebar (app pattern): uppercase section header button with chevron |
+| `sidebar-section-header-row` | Sidebar (app pattern): the header row holding the header button and the + button |
 | `sidebar-section-label` | Section label (app pattern): the sidebar's 24/8 margins and 16 px inset |
 | `status-bar` | Status bar (app pattern) |
 | `status-chip` | StatusChip (component) |
@@ -945,12 +960,12 @@ Every `data-component` value used by `design/refined-usage/01-08` and
 | `treemap-tile-hatch` | Treemap (derived pattern): reclaimable hatch |
 | `treemap-tile-others` | Treemap (derived pattern): Others tile |
 | `treemap-tile-strip` | Treemap (derived pattern): top-level kind strip |
-| `type-scale-panel` | Sidebar refresh (proposed): artboard-only type-scale tuning panel, never app UI |
-| `type-scale-slider` | Sidebar refresh (proposed): one slider of the type-scale panel, artboard-only |
-| `unmount-button` | Sidebar refresh (proposed): unmount action of a connected server |
-| `unmounted-group` | Sidebar refresh (proposed): collapsible Unmounted group inside Devices |
-| `unmounted-row` | Sidebar refresh (proposed): unmounted device row |
-| `unmounted-toggle` | Sidebar refresh (proposed): Unmounted group disclosure row |
+| `type-scale-panel` | Sidebar (app pattern): artboard-only type-scale tuning panel, never app UI |
+| `type-scale-slider` | Sidebar (app pattern): one slider of the type-scale panel, artboard-only |
+| `unmount-button` | Sidebar (app pattern): unmount action of a connected server |
+| `unmounted-group` | Sidebar (app pattern): collapsible Unmounted group inside Devices |
+| `unmounted-row` | Sidebar (app pattern): unmounted device row |
+| `unmounted-toggle` | Sidebar (app pattern): Unmounted group disclosure row |
 | `usage-status` | Disk usage subbar and footer (app pattern) |
 | `usage-subbar` | Disk usage subbar (app pattern) |
 | `warning-line` | Findings panel: estimate warning |

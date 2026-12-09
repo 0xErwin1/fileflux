@@ -87,7 +87,7 @@ The window title is the current folder plus Fileflux ("Home — Fileflux") and f
 
 | Control | Behavior |
 |---|---|
-| Sidebar | Home, Desktop, Documents, Downloads, Music, Pictures and Videos (from your freedesktop user-dirs config), your favorites, the Home Trash and the Devices section. Names only; full paths in tooltips. Volumes come from the mount table, one entry per device without virtual or duplicate bind mounts (the root filesystem reads "System"), each with a usage meter and "X free of Y" from `statvfs`. See [Devices](devices.md) |
+| Sidebar | Sections you can fold: Places (Home, Desktop, Documents, Downloads, Music, Pictures and Videos from your freedesktop user-dirs config, Recent and the Home Trash), Favorites, Network and Devices. Full paths in tooltips. Volumes come from the mount table, one entry per device without virtual or duplicate bind mounts (the root filesystem reads "System"), each with its used percent, a usage meter and "X free" from `statvfs`. See [Sidebar](#sidebar) and [Devices](devices.md) |
 | Breadcrumbs | A Home icon and "Home" under `$HOME`, else `/`, with chevron separators. Each segment navigates and the current folder reads strong. Long paths collapse their leading segments behind a "…" (it goes to the closest hidden folder) instead of overflowing; the Home icon and the chevrons are never cut, only the current folder's name can end in an ellipsis |
 | Path field | Click the bar's empty space or press Ctrl+L. Enter navigates to an absolute, relative or `~/…` path (no shell evaluation). Escape or leaving the field restores the committed path. An invalid or missing path reports an error and changes nothing |
 | History | Alt+←, Alt+→ and Alt+↑ (back, forward, up), or the mouse's back and forward side buttons over a pane (in a split, the pane under the pointer). A failed load changes nothing |
@@ -238,11 +238,11 @@ The sidebar's Favorites are the local lines of `$XDG_CONFIG_HOME/gtk-3.0/bookmar
 
 ## Network
 
-The sidebar's **Network** section connects to servers the way Nautilus and Thunar do, through `gio mount` (the `gio` tool of glib, which needs gvfs). Without `gio` on `PATH` its entries are muted and say so.
+The sidebar's **Network** section connects to servers the way Nautilus and Thunar do, through `gio mount` (the `gio` tool of glib, which needs gvfs). Without `gio` on `PATH` its cards are muted and say so.
 
 ### Quick path
 
-1. Open **Connect to Server…** (the Network section, or the empty-space menu of a folder).
+1. Open **Connect to Server…** (the **+** on the Network header, or the empty-space menu of a folder).
 2. Pick a protocol, fill in the server, and press **Connect** or Enter.
 3. Tick **Remember password** to keep the server in the sidebar and its password in your keyring. Give it a **Name** if you want the sidebar to show something other than host and path.
 
@@ -574,6 +574,13 @@ The toggles apply to the subfolder search only; filtering the current folder (Ct
 The sidebar's Places section has a **Recent** row. It lists up to 200 files that applications opened, newest first, from the freedesktop `recently-used.xbel` (`$XDG_DATA_HOME/recently-used.xbel`, else `~/.local/share/recently-used.xbel`). The view is read-only and updates live when that file changes. Missing files and non-local entries (`sftp://`, `smb://`) are skipped. The Modified column shows when each file was last used. Enter opens a file as usual, and the context menu's **Open containing folder** goes to its folder with the file selected. Nothing can be created, pasted or dropped into Recent, and Fileflux never writes `recently-used.xbel`.
 
 ## Sidebar
+
+The sidebar has four sections, each under an uppercase header: **Places**, **Favorites**, **Network** and **Devices** (an **Analyzed** section joins them while a [disk usage](#disk-usage) view is open). The text is a little larger than before: the sizes are a type scale you can tune in [settings](settings.md#text-sizes).
+
+- **Fold a section.** Click its header, or Tab to it and press Enter or Space: the section folds to its header, which then shows how many items it holds, and the chevron at the right turns to point right. A focused header shows a ring (hovering shows a wash, so the two differ). Which sections are folded is remembered between launches (`collapsed_sections` in [settings](settings.md#collapsed-sidebar-sections)); every section starts open except Unmounted.
+- **Favorites** show a folder icon each.
+- **Network** lists each saved server as a card: its name, its protocol (WebDAV, SFTP, SMB, FTP, FTPS or Nextcloud) and a dot, solid green while the server is mounted and a hollow ring when it is not. A mounted server also has an **Unmount** button on its card, and the card is selected (a wash and a 2 px tint edge) while the folder you are in is inside its mount. A click connects, or opens the mount when it is already connected. The **+** on the header opens Connect to Server. A server's mount appears only on its card, never again under Devices; a network mount you never saved, and phones, stay in Devices.
+- **Devices** rows show the name and the used percent on one line, a 4 px usage bar (amber from 85 % used) and "N free" (for example "260 GB free"), each only when `statvfs` answered. The devices that are not mounted are folded into one **Unmounted N** row at the bottom of Devices, folded by default; open it to see them and click one to mount it.
 
 Right-click a row of Places, Favorites or Devices (a Network bookmark's menu is described in [Network](#network)): **Open**, **Open in new tab**, **Open in terminal**, **Add to favorites** / **Remove from favorites**, **Copy path** and **Properties** (opens the folder with the details panel shown). A row of the Favorites section also offers **Rename…**, **Move up** and **Move down** (see [Favorites and GTK bookmarks](#favorites-and-gtk-bookmarks)). The **Home Trash** row offers Open, Open in new tab and **Empty Trash…**, which asks first. Devices have extra actions: see [Devices](devices.md). A **Locked** (encrypted LUKS) device is unlocked by a click on its row or by **Unlock and mount** in its menu: `gio` asks for the passphrase in a masked dialog (never saved or logged, no keyring), then the unlocked volume opens. Unmounting or ejecting it locks it again. A disc in an optical drive appears with a disc icon; Eject unmounts it and opens the tray (an audio CD is listed but cannot be mounted; see [Devices](devices.md)).
 

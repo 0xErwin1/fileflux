@@ -7,31 +7,42 @@
 //! [`super::favorites`]), shown with their label when the bookmark has one;
 //! they are added and removed for the current directory with the toolbar's
 //! ⋯ menu, from a folder's context menu and from a sidebar row's menu;
-//! the virtual Trash is never favorited. Devices add a 3 px usage
-//! meter and a "free of" line only when `statvfs` answered; nothing is
-//! invented otherwise. Every device row carries a `⋯` button at its
-//! trailing edge (revealed on hover) that opens the device's menu: the
-//! disk-usage analysis, a new tab, properties, and the disk's mounted
-//! partitions.
+//! the virtual Trash is never favorited. Devices show the name and the used
+//! percent on one line, a 4 px usage meter and an "N free" line only when
+//! `statvfs` answered; nothing is invented otherwise. Every device row
+//! carries a `⋯` button at its trailing edge (revealed on hover) that opens
+//! the device's menu: the disk-usage analysis, a new tab, properties, and
+//! the disk's mounted partitions.
+//!
+//! Every section header is a button: it folds its section (click, Enter or
+//! Space) and the state is kept in the settings. Network draws each saved
+//! server as a card with its protocol and a connected dot, and a gvfs mount
+//! of a saved server is that card's connected state, never a device. The
+//! devices that are not mounted fold into one "Unmounted" row of Devices.
 
 use bolt::composites::{Island, ListRow};
 use bolt::controls::Button;
-use bolt::primitives::Icon;
-use bolt::tokens::{ChromeColors, IslandMetrics, Spacing, TreeMetrics};
+use bolt::primitives::{Chamfer, ChamferRing, Icon};
+use bolt::tokens::{ChamferCut, ChromeColors, IslandMetrics, Spacing, TreeMetrics};
 use fileflux::core::Location;
+use fileflux::core::bookmarks::NetworkBookmark;
 use fileflux::core::devices::{Device, DeviceState, device_for_mount};
+use fileflux::core::network::Protocol;
 use fileflux::core::places::{Volume, VolumeKind, format_bytes};
+use fileflux::core::sidebar_sections::SidebarSection;
+use fileflux::core::type_scale::TypeScale;
 use std::path::{Path, PathBuf};
 
 use fileflux::core::settings::{DETAILS_WIDTH_RANGE, SIDEBAR_WIDTH_RANGE};
 use gpui::{
-    App, Context, Div, ElementId, MouseButton, MouseDownEvent, ParentElement, Pixels, SharedString,
-    Stateful, Styled, Window, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Role, SharedString, Stateful, Styled, Window, div, prelude::*, px,
+    relative,
 };
 use gpui_component::{ActiveTheme, tooltip::Tooltip};
 
 use super::actions::MenuOn;
-use super::devices::{actions_for, caption, unlisted_volumes};
+use super::devices::{actions_for, caption, gvfs_actions, unlisted_volumes};
 use super::dnd::{self, DropTarget};
 use super::entries;
 use super::favorites::{favorite_flag_at_start, favorite_row_id};
@@ -89,12 +100,18 @@ pub(crate) fn render(
     let mut island = Island::new()
         .w(px(this.sidebar_width))
         .h_full()
-        .child(hamburger_row(cx))
-        .child(places_section(this, cx))
-        .child(favorites_section(this, cx))
-        .child(network_section(this, cx))
-        .child(analyzed_section(this, cx))
-        .child(volumes_section(this, cx));
+        .child(hamburger_row(cx));
+    for section in SECTION_ORDER {
+        island = island.child(match section {
+            SidebarSection::Places => places_section(this, cx),
+            SidebarSection::Favorites => favorites_section(this, cx),
+            SidebarSection::Network => network_section(this, cx),
+            SidebarSection::Analyzed => analyzed_section(this, cx),
+            SidebarSection::Devices => volumes_section(this, cx),
+            // A group inside Devices, never a section of its own.
+            SidebarSection::Unmounted => div(),
+        });
+    }
 
     if let Some(error) = &this.sidebar_error {
         island = island.child(
@@ -102,7 +119,7 @@ pub(crate) fn render(
                 .id("explorer-sidebar-error")
                 .px(Spacing::LG)
                 .py(Spacing::MD)
-                .text_size(px(12.0))
+                .text_size(px(this.type_scale.caption_px()))
                 .text_color(colors.warning)
                 .child(format!(
                     "Places could not be discovered: {error}. The root stays reachable."
@@ -142,17 +159,179 @@ pub(crate) fn render(
     )
 }
 
-/// One section label.
-fn section_label(id: &'static str, text: &str, cx: &App) -> Stateful<Div> {
-    let colors = bolt::colors(cx);
+/// The sections of the island, top to bottom.
+const SECTION_ORDER: [SidebarSection; 5] = [
+    SidebarSection::Places,
+    SidebarSection::Favorites,
+    SidebarSection::Network,
+    SidebarSection::Analyzed,
+    SidebarSection::Devices,
+];
+
+/// A line height that keeps `size` px text from touching its neighbours.
+fn line_for(size: f32) -> Pixels {
+    px((size * 1.35).round())
+}
+
+/// What a click or an activation key on a [`FoldToggle`] does.
+type ToggleHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Which of its two faces a [`FoldToggle`] draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    /// A section header: uppercase, tracked, at the header size.
+    Header,
+    /// A row that folds a group inside a section, at the row size.
+    Group,
+}
+
+/// The button that folds a section or a group: the title at the left, an
+/// optional mono count and a chevron at the right (down open, right folded).
+/// It is a tab stop, so Tab reaches it and Enter or Space (GPUI's keyboard
+/// click) toggles it like a click; hover is a wash and focus is a ring, so
+/// the two never look alike.
+#[derive(IntoElement)]
+struct FoldToggle {
+    id: SharedString,
+    fold: Fold,
+    title: SharedString,
+    count: Option<usize>,
+    collapsed: bool,
+    scale: TypeScale,
+    /// Leaves room before the chevron for a button drawn over the header.
+    room_for_button: bool,
+    on_toggle: ToggleHandler,
+}
+
+impl RenderOnce for FoldToggle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
+        let handle = focus.read(cx).clone().tab_stop(true);
+        let focused = handle.is_focused(window);
+        let colors = bolt::colors(cx);
+        let ring = cx.theme().ring;
+        let header = self.fold == Fold::Header;
+        let size = if header {
+            self.scale.header_px()
+        } else {
+            self.scale.row_px()
+        };
+        let title = if header {
+            self.title.to_uppercase()
+        } else {
+            self.title.to_string()
+        };
+        let state = if self.collapsed {
+            "collapsed"
+        } else {
+            "expanded"
+        };
+        let glyph = if self.collapsed {
+            gpui_kit_assets::IconName::ChevronRight
+        } else {
+            gpui_kit_assets::IconName::ChevronDown
+        };
+        let mono = bolt::fonts::editor_family(cx);
+        let mono_size = self.scale.mono_px();
+        div()
+            .id(ElementId::Name(self.id))
+            .role(Role::Button)
+            .aria_label(format!("{title}, {state}"))
+            .track_focus(&handle)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Spacing::SM)
+            .w_full()
+            .when(header, Styled::h_full)
+            .when(!header, |toggle| toggle.min_h(px(26.0)).py(px(5.0)))
+            .px(Spacing::LG)
+            // The ring is the focus: transparent until the key focus lands.
+            .border_1()
+            .border_color(if focused {
+                ring
+            } else {
+                gpui::transparent_black()
+            })
+            .cursor_pointer()
+            .font_family(bolt::fonts::ui_family(cx))
+            .text_size(px(size))
+            .when(header, |toggle| {
+                toggle
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .letter_spacing(px(size * 0.08))
+                    .text_color(colors.muted)
+            })
+            .when(!header, |toggle| {
+                toggle
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.foreground)
+            })
+            .hover(|toggle| {
+                toggle
+                    .bg(entries::hover_wash(&colors))
+                    .text_color(colors.foreground)
+            })
+            .on_click(self.on_toggle)
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .children(self.count.map(|count| {
+                div()
+                    .flex_none()
+                    .font_family(mono)
+                    .font_weight(FontWeight::NORMAL)
+                    .letter_spacing(px(0.0))
+                    .text_size(px(mono_size))
+                    .text_color(colors.muted)
+                    .child(count.to_string())
+            }))
+            .when(self.room_for_button, |toggle| {
+                toggle.child(div().flex_none().w(px(28.0)))
+            })
+            .child(Icon::new(icon(glyph)).size(px(14.0)).color(colors.muted))
+    }
+}
+
+/// One section's header row: the fold button over the whole row, the count
+/// of its items while it is folded, and an optional button (Network's `+`)
+/// drawn before the chevron.
+fn section_header(
+    this: &Explorer,
+    section: SidebarSection,
+    (id, title): (&'static str, &'static str),
+    (count, button): (usize, Option<AnyElement>),
+    cx: &mut Context<Explorer>,
+) -> Stateful<Div> {
+    let collapsed = this.collapsed_sections.is_collapsed(section);
+    let scale = this.type_scale;
+    let toggle = FoldToggle {
+        id: format!("{id}-toggle").into(),
+        fold: Fold::Header,
+        title: title.into(),
+        count: collapsed.then_some(count),
+        collapsed,
+        scale,
+        room_for_button: button.is_some(),
+        on_toggle: Box::new(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+            this.toggle_section(section, cx);
+        })),
+    };
     div()
         .id(id)
-        .mt(Spacing::XL)
-        .mb(Spacing::SM)
-        .px(Spacing::LG)
-        .text_size(px(11.0))
-        .text_color(colors.muted)
-        .child(text.to_owned())
+        .relative()
+        .flex_none()
+        .mt(Spacing::MD)
+        .h(px((scale.header_px() * 1.5 + 14.0).round()))
+        .child(toggle)
+        .children(button.map(|button| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(38.0))
+                .flex()
+                .items_center()
+                .child(button)
+        }))
 }
 
 /// The Places section: Home, the user directories, Recent and the scoped
@@ -192,15 +371,29 @@ fn places_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
                 .id("explorer-sidebar-loading")
                 .px(Spacing::LG)
                 .pt(Spacing::MD)
-                .text_size(px(12.0))
+                .text_size(px(this.type_scale.caption_px()))
                 .text_color(colors.muted)
                 .child("Discovering places…"),
         );
     }
-    section = section.child(section_label("places-label", "Places", cx));
+    // Home, the user directories (as found), Recent and the Trash.
+    let count = this
+        .places
+        .as_ref()
+        .map_or(0, |places| places.places.len() + 2);
+    section = section.child(section_header(
+        this,
+        SidebarSection::Places,
+        ("places-label", "Places"),
+        (count, None),
+        cx,
+    ));
     let Some(places) = this.places.clone() else {
         return section;
     };
+    if this.collapsed_sections.is_collapsed(SidebarSection::Places) {
+        return section;
+    }
     for (index, place) in places.places.iter().enumerate() {
         let icon = match place.label.as_str() {
             "Home" => gpui_kit_assets::IconName::House,
@@ -266,47 +459,70 @@ fn analyzed_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
     } else {
         "analyzed"
     };
-    section = section
-        .child(section_label("analyzed-label", "Analyzed", cx))
-        .child(
-            div()
-                .id("explorer-analyzed-row")
-                .mx(Spacing::LG)
-                .h(px(26.0))
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .gap(Spacing::SM)
-                .text_size(px(12.0))
-                .text_color(colors.foreground)
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.strong.opacity(0.06)))
-                .on_click(
-                    cx.listener(move |this, _event: &gpui::ClickEvent, window, cx| {
-                        this.usage_drill(root.clone(), window, cx);
-                    }),
-                )
-                .child(
-                    Icon::new(super::icon(gpui_kit_assets::IconName::ChartPie))
-                        .size(px(14.0))
-                        .color(colors.info),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(format!("Disk usage \u{00b7} {label}")),
-                )
-                .child(div().flex_none().text_color(colors.muted).child(state)),
-        );
+    section = section.child(section_header(
+        this,
+        SidebarSection::Analyzed,
+        ("analyzed-label", "Analyzed"),
+        (1, None),
+        cx,
+    ));
+    if this
+        .collapsed_sections
+        .is_collapsed(SidebarSection::Analyzed)
+    {
+        return section;
+    }
+    section = section.child(
+        div()
+            .id("explorer-analyzed-row")
+            .mx(Spacing::LG)
+            .h(px(26.0))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .gap(Spacing::SM)
+            .text_size(px(this.type_scale.caption_px()))
+            .text_color(colors.foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.strong.opacity(0.06)))
+            .on_click(
+                cx.listener(move |this, _event: &gpui::ClickEvent, window, cx| {
+                    this.usage_drill(root.clone(), window, cx);
+                }),
+            )
+            .child(
+                Icon::new(super::icon(gpui_kit_assets::IconName::ChartPie))
+                    .size(px(14.0))
+                    .color(colors.info),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("Disk usage \u{00b7} {label}")),
+            )
+            .child(div().flex_none().text_color(colors.muted).child(state)),
+    );
     section
 }
 
 /// The Favorites section: saved rows, with an empty hint.
 fn favorites_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
     let mut section = div().flex_none().flex().flex_col();
-    section = section.child(section_label("favorites-label", "Favorites", cx));
+    section = section.child(section_header(
+        this,
+        SidebarSection::Favorites,
+        ("favorites-label", "Favorites"),
+        (this.favorites.bookmarks().len(), None),
+        cx,
+    ));
+    if this
+        .collapsed_sections
+        .is_collapsed(SidebarSection::Favorites)
+    {
+        return section;
+    }
     if this.favorites.bookmarks().is_empty() {
         let colors = bolt::colors(cx);
         return section.child(
@@ -319,8 +535,8 @@ fn favorites_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
                 .border_1()
                 .border_dashed()
                 .border_color(colors.line_2)
-                .text_size(px(12.0))
-                .line_height(px(17.0))
+                .text_size(px(this.type_scale.caption_px()))
+                .line_height(line_for(this.type_scale.caption_px()))
                 .text_color(colors.muted)
                 .child("Star a folder to pin it here."),
         );
@@ -349,7 +565,7 @@ fn favorites_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
             favorite_row_id(index),
             &bookmark.display_name(),
             path.to_string_lossy().into_owned(),
-            gpui_kit_assets::IconName::Star,
+            gpui_kit_assets::IconName::Folder,
             &Location::Directory(path.clone()),
             None,
             this,
@@ -365,28 +581,92 @@ fn favorites_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
     section
 }
 
-/// The Network section: "Connect to Server…", the attempt in progress (a
-/// click cancels it) and the network bookmarks. Without `gio` the rows are
-/// muted and say why when clicked.
+/// The saved server's gvfs mount among `volumes`, when it is mounted: the
+/// mount of the same account (see [`ServerUri::is_mounted_as`]). Only a gvfs
+/// volume can be one, so a disk mounted at a similar name never is.
+///
+/// [`ServerUri::is_mounted_as`]: fileflux::core::network::ServerUri::is_mounted_as
+pub(crate) fn server_mount<'a>(
+    bookmark: &NetworkBookmark,
+    volumes: &'a [Volume],
+) -> Option<&'a Volume> {
+    volumes.iter().find(|volume| is_mount_of(volume, bookmark))
+}
+
+fn is_mount_of(volume: &Volume, bookmark: &NetworkBookmark) -> bool {
+    volume.kind.is_gvfs()
+        && volume
+            .path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| bookmark.uri.is_mounted_as(name))
+}
+
+/// The volumes Devices lists: every volume except the gvfs mounts of saved
+/// servers, which are their card's connected state. Unsaved network mounts
+/// and phones stay, in order.
+pub(crate) fn device_volumes<'a>(
+    volumes: &'a [Volume],
+    bookmarks: &[NetworkBookmark],
+) -> Vec<&'a Volume> {
+    volumes
+        .iter()
+        .filter(|volume| {
+            !bookmarks
+                .iter()
+                .any(|bookmark| is_mount_of(volume, bookmark))
+        })
+        .collect()
+}
+
+/// Whether a server card is the selected row: the active tab is inside the
+/// server's mount.
+pub(crate) fn card_active(current: &Location, mount: Option<&Volume>) -> bool {
+    matches!(
+        (current, mount),
+        (Location::Directory(path), Some(mount)) if path.starts_with(&mount.path)
+    )
+}
+
+/// The devices that are not mounted, in the order the list has them.
+pub(crate) fn unmounted_devices(devices: &[Device]) -> Vec<&Device> {
+    devices
+        .iter()
+        .filter(|device| !matches!(device.state, DeviceState::Mounted(_)))
+        .collect()
+}
+
+/// The Network section: the attempt in progress (a click cancels it) and the
+/// saved servers as cards. Its `+` opens Connect to Server. Without `gio`
+/// the cards are muted and say why when clicked.
 fn network_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
     let colors = bolt::colors(cx);
     let gio = this.devices.gio.is_some();
     let mut section = div().flex_none().flex().flex_col();
-    section = section.child(section_label("network-label", "Network", cx));
-    section = section.child(
-        network_row(
-            "network-connect".to_owned(),
-            ("Connect to Server\u{2026}", String::new()),
-            gpui_kit_assets::IconName::Plus,
-            gio,
-            this,
-            cx,
-        )
+    let add = Button::new("network-add", "Connect to Server\u{2026}")
+        .ghost()
+        .inline()
+        .icon_only()
+        .icon(icon(gpui_kit_assets::IconName::Plus))
+        .tooltip("Connect to Server\u{2026}")
         .on_click(cx.listener(|this, _event, window, cx| {
             this.connect_to_server(window, cx);
             this.close_sidebar_overlay(OverlayEvent::RowChosen);
-        })),
-    );
+        }))
+        .into_any_element();
+    section = section.child(section_header(
+        this,
+        SidebarSection::Network,
+        ("network-label", "Network"),
+        (this.network.bookmarks.len(), Some(add)),
+        cx,
+    ));
+    if this
+        .collapsed_sections
+        .is_collapsed(SidebarSection::Network)
+    {
+        return section;
+    }
     if let Some(status) = this.network.status() {
         section = section.child(
             network_row(
@@ -402,37 +682,13 @@ fn network_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
             })),
         );
     }
+    let volumes = this
+        .places
+        .as_ref()
+        .map_or(&[][..], |places| places.volumes.as_slice());
     for (index, bookmark) in this.network.bookmarks.iter().enumerate() {
-        let (open, menu) = (bookmark.clone(), bookmark.clone());
-        let id = format!("network-bookmark-{index}");
-        let menu_row = id.clone();
-        section = section.child(
-            network_row(
-                id,
-                (&bookmark.display_name(), bookmark.uri.to_string()),
-                gpui_kit_assets::IconName::Network,
-                gio,
-                this,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _event, window, cx| {
-                this.connect_to(&open.uri, open.title.as_deref(), window, cx);
-                this.close_sidebar_overlay(OverlayEvent::RowChosen);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_network_menu(
-                        event.position,
-                        menu_row.clone(),
-                        menu.clone(),
-                        window,
-                        cx,
-                    );
-                }),
-            ),
-        );
+        let mount = server_mount(bookmark, volumes);
+        section = section.child(server_card(index, (bookmark, mount), gio, this, cx));
     }
     if !gio {
         section = section.child(
@@ -440,8 +696,8 @@ fn network_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
                 .id("explorer-network-notice")
                 .px(Spacing::LG)
                 .py(Spacing::SM)
-                .text_size(px(11.0))
-                .line_height(px(15.0))
+                .text_size(px(this.type_scale.caption_px()))
+                .line_height(line_for(this.type_scale.caption_px()))
                 .text_color(colors.muted)
                 .child(super::network::MISSING_GIO),
         );
@@ -449,8 +705,138 @@ fn network_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
     section
 }
 
-/// One row of the Network section: icon and name, muted when `enabled` is
-/// false. The caller adds what a click does; a disabled row says why.
+/// One saved server as a card: its name, its protocol, a dot that is solid
+/// green while it is mounted and a hollow ring when it is not, and an
+/// unmount button while it is mounted. A click connects (or opens the mount)
+/// and the right-click menu is the bookmark's: Connect, Edit…, Rename…,
+/// Remove bookmark. The card is the selected row (a wash and a 2 px tint
+/// edge) while the active tab is inside its mount.
+fn server_card(
+    index: usize,
+    (bookmark, mount): (&NetworkBookmark, Option<&Volume>),
+    gio: bool,
+    this: &Explorer,
+    cx: &mut Context<Explorer>,
+) -> Div {
+    let colors = bolt::colors(cx);
+    let tint = ChromeColors::tint(cx.theme());
+    let scale = this.type_scale;
+    let active = card_active(this.tab().state.current(), mount);
+    let name = bookmark.display_name();
+    let id = format!("network-bookmark-{index}");
+    let (open, menu) = (bookmark.clone(), bookmark.clone());
+    let menu_row = id.clone();
+    let body = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(div().truncate().child(name.clone()))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(scale.caption_px()))
+                .text_color(colors.muted)
+                .child(Protocol::of(&bookmark.uri).short_label()),
+        );
+    // The card's own wash and edge are the selection; the row inside only
+    // lays the content out.
+    let row = row_shell(
+        this,
+        id,
+        name.clone(),
+        bookmark.uri.to_string(),
+        (None, None),
+        false,
+        cx,
+    )
+    .py(px(8.0))
+    .pl(px(12.0))
+    .pr(px(56.0))
+    .gap(px(10.0))
+    .text_color(if active {
+        colors.strong
+    } else if gio {
+        colors.foreground
+    } else {
+        colors.muted
+    })
+    .child(
+        Icon::new(icon(gpui_kit_assets::IconName::Network))
+            .size(TreeMetrics::ICON)
+            .color(if active { tint } else { colors.muted }),
+    )
+    .child(body)
+    .on_click(cx.listener(move |this, _event, window, cx| {
+        this.connect_to(&open.uri, open.title.as_deref(), window, cx);
+        this.close_sidebar_overlay(OverlayEvent::RowChosen);
+    }))
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_network_menu(event.position, menu_row.clone(), menu.clone(), window, cx);
+        }),
+    );
+    let mut shape = Chamfer::new(ChamferCut::INPUT).border(colors.line);
+    if active {
+        shape = shape
+            .fill(tint.opacity(entries::CONTEXT_WASH_ALPHA))
+            .left_edge(tint, px(2.0));
+    }
+    let dot = if mount.is_some() {
+        Chamfer::new(ChamferCut::KEYCAP).fill(colors.success)
+    } else {
+        Chamfer::new(ChamferCut::KEYCAP).ring(ChamferRing::outline(colors.muted))
+    };
+    let unmount = mount.filter(|mount| gvfs_actions(mount.kind, gio).unmount);
+    div()
+        .relative()
+        .flex_none()
+        .mx(Spacing::MD)
+        .my(px(3.0))
+        .child(shape)
+        .child(row)
+        .children(unmount.map(|mount| {
+            let target = mount.path.clone();
+            let tooltip = format!("Unmount {name}");
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(24.0))
+                .flex()
+                .items_center()
+                .child(
+                    Button::new(
+                        SharedString::from(format!("network-unmount-{index}")),
+                        "Unmount",
+                    )
+                    .ghost()
+                    .inline()
+                    .icon_only()
+                    .icon(icon(gpui_kit_assets::IconName::Eject))
+                    .tooltip(tooltip)
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        cx.stop_propagation();
+                        this.unmount_device(&target, window, cx);
+                    })),
+                )
+        }))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(Spacing::MD)
+                .flex()
+                .items_center()
+                .child(div().relative().size(px(8.0)).child(dot)),
+        )
+}
+
+/// One row of the Network section for a connection in progress: icon and
+/// name, muted when `enabled` is false. The caller adds what a click does.
 fn network_row(
     id: String,
     (name, tooltip): (&str, String),
@@ -470,18 +856,49 @@ fn network_row(
         .child(name.to_owned())
 }
 
-/// The Devices section: the mount table's real storage volumes with a
-/// usage meter when `statvfs` answered, then the devices that are not
-/// mounted (click to mount), and a one-line notice when a tool is missing.
+/// The Devices section: the mount table's real storage volumes with a usage
+/// meter when `statvfs` answered (a saved server's mount is its card in
+/// Network, not a row here), then the devices that are not mounted folded
+/// into one Unmounted row (click to mount one), and a one-line notice when a
+/// tool is missing.
 fn volumes_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
     let colors = bolt::colors(cx);
     let mut section = div().flex_none().flex().flex_col().pb(Spacing::MD);
-    section = section.child(section_label("volumes-label", "Devices", cx));
-    let Some(places) = this.places.clone() else {
+    let places = this.places.clone();
+    let shown: Vec<Volume> = places
+        .as_ref()
+        .map(|places| {
+            device_volumes(&places.volumes, &this.network.bookmarks)
+                .into_iter()
+                .cloned()
+                .chain(unlisted_volumes(&places.volumes, &this.devices.list))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Without `udisksctl` nothing can be mounted: those rows would only
+    // tempt a click that cannot work.
+    let unmounted = if this.devices.udisksctl.is_some() {
+        unmounted_devices(&this.devices.list)
+    } else {
+        Vec::new()
+    };
+    section = section.child(section_header(
+        this,
+        SidebarSection::Devices,
+        ("volumes-label", "Devices"),
+        (shown.len() + unmounted.len(), None),
+        cx,
+    ));
+    let Some(places) = places else {
         return section;
     };
-    let unlisted = unlisted_volumes(&places.volumes, &this.devices.list);
-    for (index, volume) in places.volumes.iter().chain(&unlisted).enumerate() {
+    if this
+        .collapsed_sections
+        .is_collapsed(SidebarSection::Devices)
+    {
+        return section;
+    }
+    for (index, volume) in shown.iter().enumerate() {
         let device = device_for_mount(&this.devices.list, &volume.path);
         section = section.child(volume_row(
             index,
@@ -491,16 +908,26 @@ fn volumes_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
             cx,
         ));
     }
-    // Without `udisksctl` nothing can be mounted: those rows would only
-    // tempt a click that cannot work.
-    if this.devices.udisksctl.is_some() {
-        let unmounted = this
-            .devices
-            .list
-            .iter()
-            .filter(|device| !matches!(device.state, DeviceState::Mounted(_)));
-        for (index, device) in unmounted.enumerate() {
-            section = section.child(unmounted_row(index, device, this, cx));
+    if !unmounted.is_empty() {
+        let folded = this
+            .collapsed_sections
+            .is_collapsed(SidebarSection::Unmounted);
+        section = section.child(FoldToggle {
+            id: "devices-unmounted-toggle".into(),
+            fold: Fold::Group,
+            title: "Unmounted".into(),
+            count: Some(unmounted.len()),
+            collapsed: folded,
+            scale: this.type_scale,
+            room_for_button: false,
+            on_toggle: Box::new(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                this.toggle_section(SidebarSection::Unmounted, cx);
+            })),
+        });
+        if !folded {
+            for (index, device) in unmounted.into_iter().enumerate() {
+                section = section.child(unmounted_row(index, device, this, cx));
+            }
         }
     }
     if let Some(notice) = this.devices.notice() {
@@ -509,8 +936,8 @@ fn volumes_section(this: &Explorer, cx: &mut Context<Explorer>) -> Div {
                 .id("explorer-devices-notice")
                 .px(Spacing::LG)
                 .py(Spacing::SM)
-                .text_size(px(11.0))
-                .line_height(px(15.0))
+                .text_size(px(this.type_scale.caption_px()))
+                .line_height(line_for(this.type_scale.caption_px()))
                 .text_color(colors.muted)
                 .child(notice),
         );
@@ -570,7 +997,7 @@ fn unmounted_row(
         div()
             .ml(px(25.0))
             .font_family(bolt::fonts::editor_family(cx))
-            .text_size(px(11.0))
+            .text_size(px(this.type_scale.mono_px()))
             .text_color(colors.muted)
             .child(caption(device, this.devices.working_on(device))),
     )
@@ -683,8 +1110,9 @@ pub(crate) fn device_row_menu_rows(partitions: &[DevicePartition]) -> Vec<MenuRo
     rows
 }
 
-/// One device row: icon and name, then the 3 px meter and the mono
-/// "free of" line, both left out without usage numbers. The row's trailing
+/// One device row: icon, name and the used percent on one line, then the
+/// 4 px meter and the mono "N free" line, all three left out without usage
+/// numbers. The row's trailing
 /// `⋯` opens the device's menu (revealed on hover, held open while the
 /// menu is); the eject button, where the device has one, keeps its place
 /// before it.
@@ -723,7 +1151,17 @@ fn volume_row(
                 .size(TreeMetrics::ICON)
                 .color(if active { tint } else { colors.muted }),
         )
-        .child(name);
+        .child(div().flex_1().min_w_0().truncate().child(name));
+    if let Some(usage) = volume.usage {
+        top = top.child(
+            div()
+                .flex_none()
+                .font_family(bolt::fonts::editor_family(cx))
+                .text_size(px(this.type_scale.mono_px()))
+                .text_color(colors.muted)
+                .child(usage.percent_label()),
+        );
+    }
     // The eject button of the reference design: right-aligned on removable
     // rows, "Eject <name>" on hover.
     let mut has_eject = false;
@@ -835,7 +1273,7 @@ fn volume_row(
         let indent = px(25.0);
         row = row
             .child(
-                div().ml(indent).h(px(3.0)).bg(colors.raised).child(
+                div().ml(indent).h(px(4.0)).bg(colors.raised).child(
                     div()
                         .h_full()
                         .w(relative(usage.used_fraction() as f32))
@@ -846,9 +1284,9 @@ fn volume_row(
                 div()
                     .ml(indent)
                     .font_family(bolt::fonts::editor_family(cx))
-                    .text_size(px(11.0))
+                    .text_size(px(this.type_scale.mono_px()))
                     .text_color(colors.muted)
-                    .child(usage.label()),
+                    .child(usage.free_label()),
             );
     }
     row
@@ -910,7 +1348,7 @@ fn row_shell(
         .when(!active && !outlined, |row| {
             row.hover(|row| row.bg(entries::hover_wash(&colors)))
         })
-        .text_size(px(13.0))
+        .text_size(px(this.type_scale.row_px()))
         .text_color(if active {
             colors.strong
         } else {
@@ -1177,6 +1615,13 @@ pub(crate) fn resize_handle(
 pub(crate) type PlaceTarget = (Option<Location>, Option<PathBuf>);
 
 impl Explorer {
+    /// Folds `section` when it is open and opens it when it is folded. The
+    /// state is saved with the other preferences.
+    pub(crate) fn toggle_section(&mut self, section: SidebarSection, cx: &mut Context<Self>) {
+        self.collapsed_sections.toggle(section);
+        cx.notify();
+    }
+
     /// Opens what a sidebar row stands for (its click).
     pub(crate) fn activate_place(
         &mut self,
@@ -1282,6 +1727,7 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fileflux::core::network::ServerUri;
 
     const SIDEBAR: (f32, f32) = (200.0, 600.0);
 
@@ -1580,5 +2026,166 @@ mod tests {
         ));
         // Without partitions there is no separator either.
         assert_eq!(device_row_menu_rows(&[]).len(), 4);
+    }
+    // --- the saved servers and the devices (S11) ---------------------------------
+
+    #[allow(clippy::expect_used)]
+    fn saved(text: &str) -> NetworkBookmark {
+        NetworkBookmark {
+            uri: ServerUri::parse(text).expect("the fixture address parses"),
+            title: None,
+        }
+    }
+
+    fn gvfs_mount(name: &str, kind: VolumeKind) -> Volume {
+        Volume {
+            label: name.to_owned(),
+            path: PathBuf::from("/run/user/1000/gvfs").join(name),
+            removable: false,
+            usage: None,
+            kind,
+        }
+    }
+
+    const DRIVE: &str =
+        "dav:host=drive.example.com,ssl=true,user=ivan,prefix=%2Fremote.php%2Fwebdav";
+
+    /// A gvfs mount of a saved server is that server's card, not a device;
+    /// an unsaved network mount, a phone and every disk stay in Devices, in
+    /// their order.
+    #[test]
+    fn a_mount_of_a_saved_server_leaves_devices_and_the_rest_stays() {
+        let volumes = vec![
+            usage_volume("/", "System", Some(10)),
+            gvfs_mount(DRIVE, VolumeKind::Remote),
+            gvfs_mount("sftp:host=other,user=bob", VolumeKind::Remote),
+            gvfs_mount("mtp:host=Pixel_8", VolumeKind::Phone),
+            usage_volume("/home", "home", Some(5)),
+        ];
+        let servers = [saved("davs://ivan@drive.example.com/remote.php/webdav")];
+
+        let shown: Vec<&str> = device_volumes(&volumes, &servers)
+            .iter()
+            .map(|volume| volume.label.as_str())
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                "System",
+                "sftp:host=other,user=bob",
+                "mtp:host=Pixel_8",
+                "home"
+            ]
+        );
+        assert_eq!(
+            server_mount(&servers[0], &volumes).map(|volume| volume.path.clone()),
+            Some(PathBuf::from("/run/user/1000/gvfs").join(DRIVE)),
+            "the card shows the mount as connected"
+        );
+    }
+
+    /// Without saved servers nothing leaves Devices, and a saved server that
+    /// is not mounted has no mount to show.
+    #[test]
+    fn without_a_matching_mount_every_volume_stays_a_device() {
+        let volumes = vec![
+            usage_volume("/", "System", None),
+            gvfs_mount(DRIVE, VolumeKind::Remote),
+        ];
+        assert_eq!(device_volumes(&volumes, &[]).len(), 2);
+        let other = saved("sftp://bob@nas/");
+        assert_eq!(
+            device_volumes(&volumes, std::slice::from_ref(&other)).len(),
+            2
+        );
+        assert!(
+            server_mount(&other, &volumes).is_none(),
+            "shown as not connected"
+        );
+    }
+
+    /// A disk whose mount point is named like a gvfs mount is still a disk:
+    /// only gvfs volumes can be a server's mount.
+    #[test]
+    fn a_disk_named_like_a_mount_is_never_a_servers_mount() {
+        let disk = Volume {
+            path: PathBuf::from("/mnt").join(DRIVE),
+            ..usage_volume("/", "weird", None)
+        };
+        let servers = [saved("davs://ivan@drive.example.com/remote.php/webdav")];
+        assert!(server_mount(&servers[0], std::slice::from_ref(&disk)).is_none());
+        assert_eq!(
+            device_volumes(std::slice::from_ref(&disk), &servers).len(),
+            1
+        );
+    }
+
+    /// A card is the selected row while the active tab is inside its mount.
+    #[test]
+    fn a_card_is_selected_while_the_tab_is_inside_its_mount() {
+        let mount = gvfs_mount(DRIVE, VolumeKind::Remote);
+        let inside = |sub: &str| Location::Directory(mount.path.join(sub));
+        assert!(card_active(&inside(""), Some(&mount)));
+        assert!(card_active(&inside("Documents/2026"), Some(&mount)));
+        assert!(!card_active(
+            &Location::Directory(PathBuf::from("/home")),
+            Some(&mount)
+        ));
+        assert!(!card_active(&Location::Trash, Some(&mount)));
+        assert!(
+            !card_active(&inside(""), None),
+            "not connected: never selected"
+        );
+    }
+
+    /// The Unmounted group counts every device that is not mounted, locked
+    /// and optical ones included, and none of the mounted ones.
+    #[test]
+    fn the_unmounted_group_counts_the_devices_that_are_not_mounted() {
+        let devices = vec![
+            partition_device("/dev/sdb1", "/dev/sdb", "vault1", Some("/home")),
+            partition_device("/dev/sdb2", "/dev/sdb", "vault2", None),
+            Device {
+                state: DeviceState::Locked,
+                ..partition_device("/dev/sdc1", "/dev/sdc", "secret", None)
+            },
+        ];
+        let names: Vec<&str> = unmounted_devices(&devices)
+            .iter()
+            .map(|device| device.label.as_str())
+            .collect();
+        assert_eq!(names, ["vault2", "secret"]);
+        assert!(unmounted_devices(devices.get(..1).unwrap_or_default()).is_empty());
+    }
+
+    /// The saved server rows keep the same menu as before: the bookmark menu.
+    #[test]
+    fn the_server_card_menu_is_the_bookmark_menu() {
+        let labels: Vec<&str> = super::super::network::bookmark_menu_rows(true)
+            .iter()
+            .filter_map(|row| match row {
+                MenuRow::Item(spec) => Some(spec.label),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Rename\u{2026}"), "{labels:?}");
+        assert!(labels.contains(&"Edit\u{2026}"), "{labels:?}");
+        assert!(labels.contains(&"Remove bookmark"), "{labels:?}");
+    }
+
+    /// The sections keep their order in the island.
+    #[test]
+    fn the_sections_keep_their_order() {
+        assert_eq!(
+            SECTION_ORDER,
+            [
+                SidebarSection::Places,
+                SidebarSection::Favorites,
+                SidebarSection::Network,
+                SidebarSection::Analyzed,
+                SidebarSection::Devices,
+            ]
+        );
     }
 }
