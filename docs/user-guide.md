@@ -37,6 +37,7 @@ How to browse, organize and manage files with Fileflux. Every key is in [Keyboar
 - [Disk usage](#disk-usage)
 - [Recent files](#recent-files)
 - [Sidebar](#sidebar)
+- [Settings screen](#settings-screen)
 - [Current scope](#current-scope)
 
 ## Command line
@@ -575,7 +576,7 @@ The sidebar's Places section has a **Recent** row. It lists up to 200 files that
 
 ## Sidebar
 
-The sidebar has four sections, each under an uppercase header: **Places**, **Favorites**, **Network** and **Devices** (an **Analyzed** section joins them while a [disk usage](#disk-usage) view is open). The text is a little larger than before: the sizes are a type scale you can tune in [settings](settings.md#text-sizes).
+The sidebar has four sections, each under an uppercase header: **Places**, **Favorites**, **Network** and **Devices** (an **Analyzed** section joins them while a [disk usage](#disk-usage) view is open). The text is a little larger than before: the sizes are a type scale you can tune in the [Settings screen](#settings-screen).
 
 - **Fold a section.** Click its header, or Tab to it and press Enter or Space: the section folds to its header, which then shows how many items it holds, and the chevron at the right turns to point right. A focused header shows a ring (hovering shows a wash, so the two differ). Which sections are folded is remembered between launches (`collapsed_sections` in [settings](settings.md#collapsed-sidebar-sections)); every section starts open except Unmounted.
 - **Favorites** show a folder icon each.
@@ -583,6 +584,15 @@ The sidebar has four sections, each under an uppercase header: **Places**, **Fav
 - **Devices** rows show the name and the used percent on one line, a 4 px usage bar (amber from 85 % used) and "N free" (for example "260 GB free"), each only when `statvfs` answered. The devices that are not mounted are folded into one **Unmounted N** row at the bottom of Devices, folded by default; open it to see them and click one to mount it.
 
 Right-click a row of Places, Favorites or Devices (a Network bookmark's menu is described in [Network](#network)): **Open**, **Open in new tab**, **Open in terminal**, **Add to favorites** / **Remove from favorites**, **Copy path** and **Properties** (opens the folder with the details panel shown). A row of the Favorites section also offers **Rename…**, **Move up** and **Move down** (see [Favorites and GTK bookmarks](#favorites-and-gtk-bookmarks)). The **Home Trash** row offers Open, Open in new tab and **Empty Trash…**, which asks first. Devices have extra actions: see [Devices](devices.md). A **Locked** (encrypted LUKS) device is unlocked by a click on its row or by **Unlock and mount** in its menu: `gio` asks for the passphrase in a masked dialog (never saved or logged, no keyring), then the unlocked volume opens. Unmounting or ejecting it locks it again. A disc in an optical drive appears with a disc icon; Eject unmounts it and opens the tray (an audio CD is listed but cannot be mounted; see [Devices](devices.md)).
+
+## Settings screen
+
+Click the **gear** next to the sidebar's hamburger, or press **Ctrl+,**, to open Settings: a panel docked at the right edge of the window, about 430 px wide, with a rail of section icons on its left. It does not block the window, so you can watch it change. Today it has one section, **Appearance**, with the text size.
+
+- **Sliders.** *Global scale* (85–120 %) multiplies every size; *Rows* (file and sidebar names), *Section headers*, *Secondary text* and *Data / mono* set one role each, in px. Each shows its value, the size actually drawn when the global scale is not 100 %, its default and Bolt's own size, and has a reset arrow while it differs from its default. Drag the thumb or press the track; with the keyboard focused on a slider (Tab to it, or click it) the arrows move one step, PageUp and PageDown a larger step, Home and End go to the ends, and a ring shows which slider has the focus.
+- **Everywhere, at once.** A change reaches the sidebar, the list and grid, the status bar, the details panel, the Connect to Server form and the disk usage views immediately, with no restart. Bolt's own buttons, menus and dialog chrome, text painted inside the charts and the Settings panel itself keep their size, so the panel does not move under the pointer while you drag.
+- **Saved, with no Cancel.** Changes are saved as you go ("Saved automatically"). **Close** or **Esc** keeps them; to undo, use a slider's reset, **Reset to defaults** (row 14, headers 12, secondary 13, mono 12.5, global 100 %) or the quieter **Use Bolt's original sizes** (13 / 11 / 12 / 12).
+- The values live in `[preferences.type_scale]` of `settings.toml` (see [Settings](settings.md#text-sizes)).
 
 ## Current scope
 

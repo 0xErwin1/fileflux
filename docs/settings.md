@@ -1,6 +1,6 @@
 # Settings and files
 
-Fileflux remembers your preferences, favorites and open tabs in two small TOML files. There is no settings screen: changes are saved on their own.
+Fileflux remembers your preferences, favorites and open tabs in two small TOML files. Almost everything is saved on its own as you use the app; the one thing you edit in a screen of its own is the text size, in the [Settings panel](user-guide.md#settings-screen) (gear next to the sidebar's hamburger, or Ctrl+,). Its Appearance section writes the `[preferences.type_scale]` table described below as you move its sliders, with the same autosave as every other preference.
 
 ## Quick path
 
@@ -78,7 +78,7 @@ caption = 13.0
 mono = 12.5
 ```
 
-The values above are the defaults, one step above Bolt's own 13, 11, 12 and 12 px. A file without the table (every file written before it existed) loads them, and so does any key it omits, so the version stays 2 and an older build can still read the file. Values are clamped when read: `global_percent` to 85-120, `row` to 11-18, and `header`, `caption` and `mono` to 10-16; a value that is not a number takes its default. Only the text Fileflux sizes itself follows the scale; Bolt's own components (buttons, dialogs, menus) keep their sizes. The grid never draws a name or sub-line taller than its fixed line (17 px and 14 px), whatever the scale.
+The values above are the defaults, one step above Bolt's own 13, 11, 12 and 12 px. The Settings panel's sliders edit exactly these keys (its "Use Bolt's original sizes" writes 100, 13, 11, 12, 12) and take effect in the whole window at once; you can also edit the table by hand, and a change made while Fileflux runs shows when it next starts. A file without the table (every file written before it existed) loads them, and so does any key it omits, so the version stays 2 and an older build can still read the file. Values are clamped when read: `global_percent` to 85-120, `row` to 11-18, and `header`, `caption` and `mono` to 10-16; a value that is not a number takes its default. Only the text Fileflux sizes itself follows the scale (the sidebar, the list and grid, the status bar, the details panel, the Connect to Server form and the disk usage views); Bolt's own components (buttons, menus, dialog chrome) and the Settings panel keep their sizes, as does text painted inside the treemap and ring charts. The grid never draws a name or sub-line taller than its fixed line (17 px and 14 px), whatever the scale.
 
 ## Collapsed sidebar sections
 

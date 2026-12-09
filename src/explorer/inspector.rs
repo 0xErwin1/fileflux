@@ -26,6 +26,7 @@ use gpui::{
     Styled, div, prelude::*, px,
 };
 
+use super::scale;
 use super::view::{Explorer, TabId};
 use super::{entries, icon, util};
 
@@ -707,7 +708,7 @@ fn title(text: String, cx: &Context<Explorer>) -> gpui::Stateful<Div> {
         .aria_label(text.clone())
         .mx(px(16.0))
         .mt(px(0.0))
-        .text_size(px(14.0))
+        .text_size(px(scale::row(cx)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(colors.strong)
         .child(text)
@@ -718,7 +719,7 @@ fn subtitle(text: String, cx: &Context<Explorer>) -> Div {
     div()
         .mx(px(16.0))
         .mt(px(4.0))
-        .text_size(px(12.0))
+        .text_size(px(scale::caption(cx)))
         .text_color(colors.muted)
         .child(text)
 }
@@ -750,7 +751,7 @@ fn facts(rows: Vec<Fact>, cx: &Context<Explorer>) -> Div {
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .text_size(px(12.0))
+        .text_size(px(scale::mono(cx)))
         .children(rows.into_iter().map(|fact| {
             div()
                 .flex()
@@ -786,7 +787,7 @@ fn du_rows(
         let button = div()
             .id("inspector-calculate-size")
             .mx(px(16.0))
-            .text_size(px(12.0))
+            .text_size(px(scale::caption(cx)))
             .text_color(colors.info)
             .cursor_pointer()
             .child("Calculate size")
@@ -851,7 +852,7 @@ fn none_selected(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
         div()
             .p(px(24.0))
             .text_center()
-            .text_size(px(12.0))
+            .text_size(px(scale::caption(cx)))
             .line_height(px(18.0))
             .text_color(colors.muted)
             .child("Select an item to preview it.")
@@ -1060,7 +1061,7 @@ fn many_selected(selected: &[&Entry], cx: &mut Context<Explorer>) -> Vec<AnyElem
     let colors = bolt::colors(cx);
     let total: u64 = selected.iter().filter_map(|entry| entry.size).sum();
     let count = div()
-        .text_size(px(28.0))
+        .text_size(px(scale::scaled(cx, 28.0)))
         .font_family(bolt::fonts::editor_family(cx))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(colors.strong)

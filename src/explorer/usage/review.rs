@@ -21,6 +21,7 @@ use gpui_component::scroll::ScrollableElement as _;
 
 use super::tip::FullText as _;
 use crate::explorer::icon;
+use crate::explorer::scale;
 use crate::explorer::view::Explorer;
 
 /// The width of the dialog's card.
@@ -72,7 +73,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
                         .min_w_0()
                         .truncate()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(px(scale::mono(cx)))
                         .text_color(if counted {
                             colors.foreground
                         } else {
@@ -84,7 +85,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
                     div()
                         .flex_none()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(px(scale::mono(cx)))
                         .text_color(colors.strong)
                         .child(format_bytes(*bytes)),
                 ),
@@ -97,7 +98,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
         .gap(px(12.0))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.muted)
                 .child(
                     "Only folders on the analysed volume count in the projection. A folder moved or renamed since the scan is skipped, not deleted.",
@@ -109,7 +110,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
                 .flex()
                 .items_baseline()
                 .gap(px(12.0))
-                .text_size(px(13.0))
+                .text_size(px(scale::row(cx)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.foreground)
                 .child("Total")
@@ -125,7 +126,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
         .child(
             div()
                 .font_family(mono.clone())
-                .text_size(px(12.0))
+                .text_size(px(scale::mono(cx)))
                 .text_color(colors.muted)
                 .child(match projection.free {
                     Some(free) => format!(
@@ -143,7 +144,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Option<gpui
     if summary.elsewhere > 0 {
         body = body.child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.warning)
                 .child(format!(
                     "{} marked elsewhere: listed, not counted in the projection",

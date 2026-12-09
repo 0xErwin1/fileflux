@@ -26,6 +26,7 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use super::icon;
+use super::scale;
 use super::usage::tip::FullText as _;
 use super::usage::{self, ChartKind, ShownKind, ShownRow, TabPage, UsageSession};
 use super::view::{ENTRIES_CONTEXT, Explorer};
@@ -65,7 +66,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
         .min_w_0()
         .flex()
         .flex_col()
-        .text_size(px(13.0));
+        .text_size(px(scale::row(cx)));
     let Some(session) = this.usage() else {
         return container.justify_center().child(
             div()
@@ -122,7 +123,7 @@ fn subbar(
         .gap(px(6.0))
         .overflow_hidden()
         .font_family(bolt::fonts::editor_family(cx))
-        .text_size(px(12.0));
+        .text_size(px(scale::mono(cx)));
     for (index, path) in chain.into_iter().enumerate() {
         let label = if index == 0 {
             path.to_string_lossy().into_owned()
@@ -222,7 +223,7 @@ fn subbar(
         .child(
             div()
                 .flex_none()
-                .text_size(px(16.0))
+                .text_size(px(scale::scaled(cx, 16.0)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors.strong)
                 .child("Disk usage"),
@@ -236,7 +237,7 @@ fn subbar(
                 .items_center()
                 .gap(px(6.0))
                 .font_family(bolt::fonts::editor_family(cx))
-                .text_size(px(11.0))
+                .text_size(px(scale::mono(cx)))
                 .text_color(colors.warning)
                 .child(
                     Icon::new(icon(gpui_kit_assets::IconName::TriangleAlert))
@@ -272,7 +273,7 @@ fn status(
         .px(px(16.0))
         .border_t_1()
         .border_color(colors.line)
-        .text_size(px(12.0))
+        .text_size(px(scale::caption(cx)))
         .text_color(colors.muted);
     // The one status line of the view (the window's status bar leaves it
     // here): the totals with what qualifies them, and while measuring, how
@@ -426,7 +427,7 @@ fn list_panel(
             .items_center()
             .border_b_1()
             .border_color(colors.line)
-            .text_size(px(12.0))
+            .text_size(px(scale::caption(cx)))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(colors.muted)
             .child(
@@ -600,7 +601,7 @@ fn render_row(
             .whitespace_nowrap()
             .text_right()
             .font_family(mono.clone())
-            .text_size(px(12.0))
+            .text_size(px(scale::mono(cx)))
     };
     let mut element = div()
         .id(id)

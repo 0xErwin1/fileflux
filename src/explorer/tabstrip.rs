@@ -35,6 +35,7 @@ use gpui_component::tooltip::Tooltip;
 use super::dnd::{self, DraggedEntries, DropZone};
 use super::icon;
 use super::panes::Side;
+use super::scale;
 use super::tabs::{DraggedTab, dragged_tab, gap_is_noop, tab_label, tab_tooltip};
 use super::view::Explorer;
 
@@ -262,7 +263,7 @@ impl Render for TabDragPreview {
             .bg(colors.raised)
             .border_1()
             .border_color(tint)
-            .text_size(px(13.0))
+            .text_size(px(scale::row(cx)))
             .text_color(colors.strong)
             .child(div().min_w_0().truncate().child(self.label.clone()))
     }
@@ -310,7 +311,7 @@ fn render_tab(
         .pr(px(6.0))
         .border_r_1()
         .border_color(colors.line)
-        .text_size(px(13.0))
+        .text_size(px(scale::row(cx)))
         .cursor_pointer()
         .when(active, |tab| {
             tab.bg(colors.raised).text_color(colors.strong)

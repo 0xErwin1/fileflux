@@ -74,6 +74,7 @@ use crate::explorer::persist::{
     session_tab, view_from_pref, view_to_pref,
 };
 use crate::explorer::progress::Registry;
+use crate::explorer::scale;
 use crate::explorer::sidebar::{Panel, PanelDrag};
 use crate::explorer::state::{
     ExplorerState, Favorites, PathArgument, Scan, SearchRun, Transition, View,
@@ -138,6 +139,8 @@ actions!(
         ToggleInspector,
         /// Hides or shows the sidebar, like its hamburger button (Ctrl+B).
         ToggleSidebar,
+        /// Opens or closes the Settings panel, like the gear button (Ctrl+,).
+        ToggleSettings,
         /// Shows or hides the hidden (dot) files of the tab (Ctrl+H).
         ToggleHidden,
         /// One zoom level larger for the shown view (Ctrl+=, Ctrl++).
@@ -284,6 +287,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-r", Reload, shell),
         KeyBinding::new("ctrl-i", ToggleInspector, shell),
         KeyBinding::new("ctrl-b", ToggleSidebar, shell),
+        KeyBinding::new("ctrl-,", ToggleSettings, shell),
         KeyBinding::new("ctrl-h", ToggleHidden, shell),
         KeyBinding::new("up", SelectUp, entries),
         KeyBinding::new("down", SelectDown, entries),
@@ -930,6 +934,8 @@ pub(crate) struct Explorer {
     pub(crate) collapsed_sections: CollapsedSections,
     /// The text sizes Fileflux sets itself (saved in settings).
     pub(crate) type_scale: TypeScale,
+    /// The Settings panel is open (not saved: it starts closed).
+    pub(crate) settings_open: bool,
     /// The details panel's width in CSS pixels: the saved preference.
     pub(crate) details_width: f32,
     /// The panel handle being dragged, if any.
@@ -1247,6 +1253,7 @@ impl Explorer {
             sidebar_width: preferences.sidebar_width as f32,
             collapsed_sections: preferences.collapsed_sections.clone(),
             type_scale: preferences.type_scale,
+            settings_open: false,
             details_width: preferences.details_width as f32,
             panel_drag: None,
             split_ratio: panes::ratio_of(preferences.split_permille),
@@ -1382,6 +1389,7 @@ impl Explorer {
             this.restore_split(split, window, cx);
         }
         this.settings_notice = (!notices.is_empty()).then(|| notices.join(" \u{b7} "));
+        scale::set(cx, this.type_scale);
         this
     }
 
@@ -3040,6 +3048,10 @@ impl Explorer {
         if self.cancel_rubber_band(cx) {
             return;
         }
+        // Escape closes the Settings panel (its changes stay) and nothing else.
+        if self.close_settings(cx) {
+            return;
+        }
         // Escape closes the parked sidebar overlay first and nothing else.
         if self.sidebar_overlay_open {
             self.close_sidebar_overlay(sidebar::OverlayEvent::Escape);
@@ -4212,6 +4224,7 @@ impl Render for Explorer {
         let cards = progress::render_cards(&self.progress, Instant::now(), &weak, cx);
         let overlays = overlay::render(self, window, cx);
         let review = super::usage::review::render(self, cx);
+        let settings = super::settings_panel::render(self, cx);
         div()
             .key_context(EXPLORER_CONTEXT)
             .track_focus(&self.shell_focus)
@@ -4283,6 +4296,9 @@ impl Render for Explorer {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSettings, _window, cx| {
+                this.toggle_settings(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleHidden, _window, cx| {
                 this.arrange(ArrangeCommand::ToggleHidden, cx);
@@ -4497,6 +4513,7 @@ impl Render for Explorer {
             .child(middle)
             .child(self.render_statusbar(cx))
             .child(self.render_toasts(window, cx))
+            .children(settings)
             .children(overlays)
             .children(review)
             .children(cards)
@@ -4834,7 +4851,7 @@ impl Explorer {
                     .flex_shrink_0()
                     .max_w(px(SUBBAR_TITLE_MAX))
                     .truncate()
-                    .text_size(px(16.0))
+                    .text_size(px(scale::scaled(cx, 16.0)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors.strong)
                     .child(self.current_label())
@@ -4851,7 +4868,7 @@ impl Explorer {
                     .min_w_0()
                     .truncate()
                     .font_family(bolt::fonts::editor_family(cx))
-                    .text_size(px(12.0))
+                    .text_size(px(scale::mono(cx)))
                     .text_color(colors.muted)
                     .child(meta),
             )

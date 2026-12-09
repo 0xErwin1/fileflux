@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::network::{ConnectDialog, ConnectFlag, TestStatus};
+use super::scale;
 use super::view::Explorer;
 
 /// The caption under Remember password while the keyring is unknown.
@@ -205,7 +206,7 @@ pub(crate) fn render(
                     .w(px(104.0))
                     .flex_none()
                     .pt(px(6.0))
-                    .text_size(px(12.0))
+                    .text_size(px(scale::caption(cx)))
                     .text_color(colors.foreground)
                     .child(label),
             )
@@ -229,7 +230,7 @@ pub(crate) fn render(
     };
     let caption_line = |text: &'static str| {
         div()
-            .text_size(px(12.0))
+            .text_size(px(scale::caption(cx)))
             .text_color(colors.muted)
             .child(text)
             .into_any_element()
@@ -283,7 +284,7 @@ pub(crate) fn render(
                     div()
                         .truncate()
                         .font_family(mono.clone())
-                        .text_size(px(11.0))
+                        .text_size(px(scale::mono(cx)))
                         .text_color(colors.muted)
                         .child(server.uri.to_string()),
                 )
@@ -308,7 +309,7 @@ pub(crate) fn render(
         .border_color(colors.line)
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(scale::header(cx)))
                 .text_color(colors.muted)
                 .child("Recent servers"),
         )
@@ -357,7 +358,7 @@ pub(crate) fn render(
             "Path (derived)",
             div()
                 .font_family(mono.clone())
-                .text_size(px(12.0))
+                .text_size(px(scale::mono(cx)))
                 .text_color(colors.muted)
                 .child(format!(
                     "/remote.php/dav/files/{}/",
@@ -453,7 +454,7 @@ pub(crate) fn render(
         .child(
             div()
                 .flex_none()
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.foreground)
                 .child("Address"),
         )
@@ -464,7 +465,7 @@ pub(crate) fn render(
                 .min_w_0()
                 .truncate()
                 .font_family(mono)
-                .text_size(px(12.5))
+                .text_size(px(scale::mono(cx)))
                 .text_color(colors.strong)
                 .child(preview(&form)),
         );
@@ -477,7 +478,7 @@ pub(crate) fn render(
         };
         div()
             .id("explorer-connect-status")
-            .text_size(px(12.0))
+            .text_size(px(scale::caption(cx)))
             .text_color(color)
             .child(text)
     });

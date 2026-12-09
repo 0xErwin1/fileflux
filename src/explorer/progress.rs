@@ -24,6 +24,7 @@ use gpui::{
     Task, WeakEntity, div, prelude::FluentBuilder as _, px, relative,
 };
 
+use super::scale;
 use super::view::Explorer;
 
 /// How long an operation runs before its card appears.
@@ -433,7 +434,7 @@ fn render_card(op: &ActiveOp, now: Instant, weak: &WeakEntity<Explorer>, cx: &Ap
         .bg(colors.raised)
         .border_1()
         .border_color(colors.line_2)
-        .text_size(px(12.0))
+        .text_size(px(scale::caption(cx)))
         // The 2 px tint edge of the artboard's toast.
         .child(
             div()

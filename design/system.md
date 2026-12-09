@@ -813,41 +813,51 @@ Connect (primary). The two-pane artboard adds a Sidebar-style list of recent ser
 (ListRow); the address-first artboard adds a row of **recent chips**, 24 px high
 secondary buttons with a mono 12 address.
 
-### Settings screen (proposed) — `design/settings/01-docked-panel-live-window.html`, `design/settings/02-centred-modal-preview-strip.html`
+### Settings screen — `src/explorer/settings_panel.rs`, artboard `design/settings/01-docked-panel-live-window.html`
 
-Proposed, pending the user's choice between the two artboards (01 docked panel, 02 centred
-modal); not implemented. Composed from documented components, with no value of its own.
-It edits the app-wide Fileflux type scale (Global scale 85–130 %, then Rows, Section
-headers, Secondary text, Data / mono) and restyles the real window live behind or beside it.
+Implemented from artboard `01`, the docked panel; artboard `02` (a centred Modal with a 196 px
+section list and an in-modal preview strip) is the alternative that was not adopted and
+nothing of it is built. Composed from documented components, with no value of its own except the
+Slider below. It edits the app-wide Fileflux type scale (`core::type_scale`): Global scale
+85–120 %, then Rows 11–18, Section headers 10–16, Secondary text 10–16 and Data / mono 10–16
+(the clamps of `TypeScale::sanitized`; the artboard drew 85–130, 12–18, 10–16, 11–16 and 11–16),
+and restyles the real window live.
 
-- **Entry:** a gear **icon button** (30×30 ghost, 16 px icon, `Settings`, Ctrl+,) in the
-  Sidebar header, right of the hamburger. While Settings is open it takes the selected
-  wash (`--selected-item`, `--strong` icon); keyboard focus stays the 1.5 px `--tint` ring.
-- **Container:** artboard 01 is a non-modal `--panel` card, 1 px `--line-2`, cut 12, 430 px
-  wide, docked right with a 48 px one-icon section rail. Artboard 02 is the Modal
-  (900 × 704, cut 18, header 46, footer with 12/18 padding) over the Scrim, with a 196 px
-  **section list** at the left. A section item is a nav row: `--selected-item` wash and a
-  2 px `--tint` edge when current.
-- **No fake sections:** v1 lists only Appearance. The list shows no disabled or invented
-  entries; artboard 02 only notes that more sections will appear as they are added.
-- **Fixed-size chrome:** the Settings surface uses fixed px (13/18 labels, 12/16 captions,
-  mono 12.5 values) and never follows the scale being edited, so it does not move under the
-  pointer while a slider is dragged. The window behind and the preview strip do rescale.
-- **Slider (custom, Bolt has no slider):** a row of label (13/600 `--strong`), effective
-  size when the global scale is not 100 % (mono 12 `--muted`), value (mono 12.5 `--strong`)
-  and a 24×24 reset icon button hidden at the default. Under it, a 4 px **track** in
-  `--line-2`, a **filled part** in `--tint` up to the value, and a square 14 px **thumb** in
-  `--strong`; focus is a 1.5 px `--tint` outline offset 3 px. Beneath, a 12/400 `--muted`
-  hint left and the default and Bolt value in mono 12 right. Arrows, PageUp/PageDown, Home
-  and End operate it.
-- **Actions:** Reset to defaults is a secondary button; "Use Bolt's original sizes" is a
-  ghost text button, underlined, deliberately lower in emphasis. The footer has a
-  **save status** (12/400 `--muted`, `--success` check, "Saved automatically") and the one
-  primary button, Close. There is no Cancel: changes apply live and are saved on their own,
-  Esc or Close keeps them, and the reset buttons undo them.
-- **Live preview (artboard 02):** a 176 px strip with a Sidebar excerpt, two Table rows and
-  a Status bar, `--background` with a 1 px `--line`, following the same type scale.
-- Motion respects `prefers-reduced-motion`; text never renders below 10 px.
+- **Entry:** a gear **icon button** (30×30 ghost, 16 px icon, `Settings (Ctrl+,)`) in the
+  Sidebar header, right of the hamburger. While Settings is open it is selected (`Button::selected`);
+  keyboard focus stays the ring. Ctrl+, toggles the panel from anywhere in the shell.
+- **Container (`settings-panel`):** a non-modal card, `--panel` fill, 1 px `--line-2`, cut 12 (a
+  `Chamfer`), 430 px wide, docked at the right edge (16 px from the right, 64 px from the top,
+  54 px from the bottom), drawn above the window and occluding only itself; the window behind
+  stays live. A 48 px **section rail** (`settings-section-list`) at the left holds one
+  `settings-section-item`, Appearance: a wash and a 2 px `--tint` edge, `--tint` icon.
+- **No fake sections:** v1 lists only Appearance; the rail shows nothing disabled or invented.
+- **Fixed-size chrome:** the panel uses literal px (13/18 labels, 12/16 captions, mono 12.5
+  values) and never follows the scale being edited, so it does not move under the pointer while
+  a slider is dragged. It is the only text in the app that stays out of the type scale.
+- **Header and footer:** a 46 px header (14/700 `--strong` title, `/ Appearance` in `--muted`, an
+  `Esc` Keycap, a ghost close icon button) and a footer with a **save status**
+  (`settings-save-status`, 12/400 `--muted` with a `--success` check, "Saved automatically") and the
+  one primary Button, Close. There is no Cancel: changes apply live and are saved by the normal
+  debounced preferences save, Esc or Close keeps them, and the resets undo them.
+- **Slider (`settings-slider`, `src/explorer/slider.rs`; Bolt has none):** a row of label (13/600
+  `--strong`), the size actually drawn when the global scale is not 100 % (mono 12 `--muted`,
+  `→ 15.4 px`), the value (mono 12.5 `--strong`) and a 24×24 ghost reset icon button
+  (`settings-slider-reset`, hidden at the default). Under it the control: a 4 px **track** in
+  `--line-2`, a **filled part** in `--tint` up to the value and the **Chamfer thumb**, 10×18 in
+  `--strong` with the top-left and bottom-right corners cut 3 px (rule 1); focus is a ring in
+  `--tint` around the control (1 px, 3 px away). Beneath, a 12/400 `--muted` hint left and the
+  default and Bolt's value in mono 12 right. Mouse: press the track or drag the thumb (the drag
+  follows the pointer outside the track); keyboard: arrows one step (0.5 px, 5 % for the global
+  scale), PageUp and PageDown a page (1 px, 10 %), Home and End the ends. The artboard's other
+  thumb styles (thin bar, thumbless track) were compared and not adopted.
+- **Actions:** Reset to defaults is a secondary Button (dimmed at the defaults); "Use Bolt's
+  original sizes" is a ghost Button (dimmed at Bolt's sizes), with `13 / 11 / 12 / 12` in mono
+  beside it. A `settings-note` (12/400 `--muted`) says how changes are kept and undone.
+
+Departures of the implementation from the artboard: the ranges follow the clamps of the scale,
+as above; the focus ring is 1 px; the "Use Bolt's original sizes" button has no underline;
+and the preview strip exists only in artboard `02`.
 
 ### Menu (app usage) — `src/explorer/menu_tree.rs`
 
@@ -965,14 +975,14 @@ Every `data-component` value used by `design/refined-usage/01-08` and
 | `segment` | SegmentedControl (component): one segment |
 | `segmented-control` | SegmentedControl (component) |
 | `select-trigger` | Select trigger (component) |
-| `settings-live-preview` | Settings screen (proposed): live preview strip |
-| `settings-note` | Settings screen (proposed): how changes are kept and undone |
-| `settings-panel` | Settings screen (proposed): docked non-modal panel |
-| `settings-save-status` | Settings screen (proposed): save status in the footer |
-| `settings-section-item` | Settings screen (proposed): section list item |
-| `settings-section-list` | Settings screen (proposed): section list or rail |
-| `settings-slider` | Settings screen (proposed): one text-size slider |
-| `settings-slider-reset` | Settings screen (proposed): per-slider reset icon button |
+| `settings-live-preview` | Settings screen alternative `02` (not adopted): live preview strip |
+| `settings-note` | Settings screen (app pattern): how changes are kept and undone |
+| `settings-panel` | Settings screen (app pattern): docked non-modal panel |
+| `settings-save-status` | Settings screen (app pattern): save status in the footer |
+| `settings-section-item` | Settings screen (app pattern): section list item |
+| `settings-section-list` | Settings screen (app pattern): section list or rail |
+| `settings-slider` | Settings screen (app pattern): one text-size slider |
+| `settings-slider-reset` | Settings screen (app pattern): per-slider reset icon button |
 | `server-card` | Sidebar (app pattern): saved server as a card |
 | `server-row` | Sidebar alternative `02` (not adopted): saved server as a flat nav row |
 | `server-status-dot` | Sidebar (app pattern): connected / not connected dot |

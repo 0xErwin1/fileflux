@@ -33,6 +33,7 @@ use gpui_component::tooltip::Tooltip;
 
 use super::ops::{Job, Notice, Report, Severity, UndoAction};
 use super::progress::{Sink, Unit};
+use super::scale;
 use super::tabs::Affected;
 use super::view::{Explorer, TabId};
 
@@ -654,7 +655,7 @@ fn exec_shown(summary: &Summary, draft: Option<bool>) -> Option<bool> {
 fn label(text: String, cx: &Context<Explorer>) -> gpui::Div {
     let colors = bolt::colors(cx);
     div()
-        .text_size(px(12.0))
+        .text_size(px(scale::caption(cx)))
         .text_color(colors.muted)
         .child(text)
 }
@@ -678,7 +679,7 @@ fn chip(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.0))
+        .text_size(px(scale::header(cx)))
         .border_1()
         .cursor_pointer()
         .border_color(if on { colors.info } else { colors.line })
@@ -724,7 +725,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElem
         .mx(px(16.0))
         .mt(px(4.0))
         .mb(px(8.0))
-        .text_size(px(12.0))
+        .text_size(px(scale::caption(cx)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(colors.strong)
         .child("Permissions")
@@ -760,7 +761,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElem
             .flex()
             .items_center()
             .gap(px(4.0))
-            .text_size(px(10.0))
+            .text_size(px(scale::header(cx)))
             .text_color(colors.muted)
             .child(div().flex_1().child("Who"))
             .child(div().w(px(CELL_WIDTH)).text_center().child("None"))
@@ -817,7 +818,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElem
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.0))
+                        .text_size(px(scale::caption(cx)))
                         .text_color(colors.foreground)
                         .child(title),
                 )
@@ -913,7 +914,7 @@ fn owner_section(editor: &Editor, cx: &mut Context<Explorer>) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(if enabled { colors.strong } else { colors.muted })
                 .child(shown),
         )
@@ -959,7 +960,7 @@ fn owner_section(editor: &Editor, cx: &mut Context<Explorer>) -> AnyElement {
                     .items_center()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .text_size(px(12.0))
+                    .text_size(px(scale::caption(cx)))
                     .text_color(if chosen {
                         colors.strong
                     } else {
@@ -1038,7 +1039,7 @@ fn group_section(editor: &Editor, cx: &mut Context<Explorer>) -> AnyElement {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(px(scale::caption(cx)))
                     .text_color(colors.strong)
                     .child(shown),
             )
@@ -1069,7 +1070,7 @@ fn group_section(editor: &Editor, cx: &mut Context<Explorer>) -> AnyElement {
                     .items_center()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .text_size(px(12.0))
+                    .text_size(px(scale::caption(cx)))
                     .text_color(if chosen {
                         colors.strong
                     } else {

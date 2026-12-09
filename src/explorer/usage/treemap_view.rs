@@ -34,6 +34,7 @@ use super::session::UsageSession;
 use super::tip::FullText as _;
 use super::treemap::{TreemapHover, Under};
 use super::treemap_paint::{self, Marks, Mosaic, Palette, hatch_stripes};
+use crate::explorer::scale;
 use crate::explorer::view::Explorer;
 
 /// The padding of the treemap column, the gap between its rows, and the
@@ -259,7 +260,7 @@ fn measuring(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui:
                 div()
                     .flex_none()
                     .font_family(bolt::fonts::editor_family(cx))
-                    .text_size(px(12.0))
+                    .text_size(px(scale::mono(cx)))
                     .text_color(colors.muted)
                     .child(label),
             )
@@ -311,7 +312,7 @@ fn header(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
                 .flex_none()
                 .max_w(px(220.0))
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(px(scale::header(cx)))
                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                 .text_color(colors.muted)
                 .child(name.to_uppercase()),
@@ -323,7 +324,7 @@ fn header(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
                 .min_w_0()
                 .truncate()
                 .font_family(bolt::fonts::editor_family(cx))
-                .text_size(px(12.0))
+                .text_size(px(scale::mono(cx)))
                 .text_color(colors.muted)
                 .child(meta),
         )
@@ -352,7 +353,7 @@ fn legend(cx: &mut Context<Explorer>) -> gpui::AnyElement {
         .flex()
         .items_center()
         .gap(px(16.0))
-        .text_size(px(12.0))
+        .text_size(px(scale::caption(cx)))
         .text_color(colors.muted);
     for (kind, label) in LEGEND {
         row = row.child(

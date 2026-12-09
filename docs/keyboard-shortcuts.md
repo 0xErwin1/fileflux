@@ -14,6 +14,7 @@ Every key the explorer and the image viewer bind. Shortcuts also appear in toolb
 | Alt+1 … Alt+9 | Jump to tab 1–9 | Nothing happens when there is no such tab |
 | F3 | Split into two panes / back to one | Also the toolbar's Split view row; each pane's **×** closes that pane instead (see [Dual pane](user-guide.md#dual-pane)) |
 | Ctrl+B | Hide / show the sidebar | Same as the hamburger at the top of the sidebar (hides it) and the one at the start of the leftmost pane's toolbar (shows it). On a narrow window it opens or closes the sidebar overlay |
+| Ctrl+, | Open / close Settings | The docked Settings panel (Appearance: text size), same as the gear next to the sidebar's hamburger; Escape or its Close button closes it and keeps the changes. Inside a slider: ← ↓ / → ↑ one step, PageDown / PageUp a larger step, Home / End the ends. See [Settings screen](user-guide.md#settings-screen) |
 | F6 | Switch to the other pane | Only while split |
 | F5 | Copy the selection to the other pane's folder | Conflict dialog, progress and Undo as for paste; refused into Trash, Recent and search results |
 | Shift+F5 | Move the selection to the other pane's folder | Same |
@@ -47,7 +48,7 @@ Every key the explorer and the image viewer bind. Shortcuts also appear in toolb
 | Menu / Shift+F10 | Open the context menu | |
 | Escape | Cancel or clear | See below |
 
-**Escape** does the nearest useful thing: it restores the path field or clears the search and returns the keyboard to the entries (in a subfolder search it first stops the search that is still running and keeps what it found; pressed again it leaves the search); it cancels an inline rename, an open menu, a dialog or a drag; elsewhere it clears the selection.
+**Escape** does the nearest useful thing: it closes the Settings panel when it is open (keeping its changes); it restores the path field or clears the search and returns the keyboard to the entries (in a subfolder search it first stops the search that is still running and keeps what it found; pressed again it leaves the search); it cancels an inline rename, an open menu, a dialog or a drag; elsewhere it clears the selection.
 
 In a **disk usage** view the arrows move the selection through the chart instead (see [Disk usage](user-guide.md#disk-usage)): in the treemap ← → its siblings, ↑ the folder holding it, ↓ its first child; in the rings ← → the previous and next slice of the ring, ↑ the slice inside (the parent ring), ↓ the first slice outside it. Enter drills into the selected folder, Backspace or Escape goes up one folder (Escape does so only inside a drilled folder), and in the rings Ctrl+`=` / Ctrl+`-` or the wheel show more or fewer rings while over the treemap the wheel zooms toward the pointer, enters the folder that fills the map and, at the bottom of the zoom, goes up one level.
 

@@ -100,7 +100,7 @@ pub(crate) fn render(
     let mut island = Island::new()
         .w(px(this.sidebar_width))
         .h_full()
-        .child(hamburger_row(cx));
+        .child(hamburger_row(this, cx));
     for section in SECTION_ORDER {
         island = island.child(match section {
             SidebarSection::Places => places_section(this, cx),
@@ -338,7 +338,7 @@ fn section_header(
 /// Trash.
 /// The top of the sidebar island: the one hamburger that hides the sidebar
 /// (the leftmost pane's toolbar carries the one that shows it again).
-fn hamburger_row(cx: &mut Context<Explorer>) -> Stateful<Div> {
+fn hamburger_row(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Div> {
     div()
         .id("explorer-sidebar-header")
         .flex_none()
@@ -349,6 +349,7 @@ fn hamburger_row(cx: &mut Context<Explorer>) -> Stateful<Div> {
         // so the button does not jump when the sidebar collapses.
         .h(px(48.0))
         .px(px(14.0))
+        .gap(px(4.0))
         .child(
             Button::new("explorer-sidebar-hide", "Hide sidebar")
                 .ghost()
@@ -357,6 +358,19 @@ fn hamburger_row(cx: &mut Context<Explorer>) -> Stateful<Div> {
                 .tooltip("Hide sidebar")
                 .on_click(cx.listener(|this, _event, window, cx| {
                     this.toggle_sidebar(window, cx);
+                })),
+        )
+        // The gear opens the Settings panel (Ctrl+,); it reads as selected
+        // while the panel is open.
+        .child(
+            Button::new("explorer-settings-open", "Settings")
+                .ghost()
+                .icon_only()
+                .icon(super::icon(gpui_kit_assets::IconName::Settings))
+                .tooltip("Settings (Ctrl+,)")
+                .selected(this.settings_open)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.toggle_settings(cx);
                 })),
         )
 }

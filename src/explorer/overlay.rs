@@ -22,6 +22,7 @@ use super::actions::RenameView;
 use super::archive::ArchiveAction;
 use super::icon;
 use super::ops::{DialogAction, DialogChoice, DialogKind};
+use super::scale;
 use super::view::{Explorer, MENU_CONTEXT};
 use fileflux::core::archive::Format;
 
@@ -394,7 +395,7 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
                     div()
                         .truncate()
                         .font_family(bolt::fonts::editor_family(cx))
-                        .text_size(px(12.0))
+                        .text_size(px(scale::mono(cx)))
                         .text_color(colors.muted)
                         .child(name.clone())
                 }))

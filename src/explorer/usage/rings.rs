@@ -22,6 +22,7 @@ use gpui::{
 
 use super::list::{ShownKind, ShownRow, item_path};
 use super::session::{ChartHover, UsageSession};
+use crate::explorer::scale;
 use crate::explorer::usage_view::{CHART_COLUMN, CHART_PADDING, CHART_SIZE};
 use crate::explorer::view::Explorer;
 
@@ -60,7 +61,7 @@ fn legend(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .text_size(px(12.0));
+        .text_size(px(scale::caption(cx)));
     for (index, row) in rows.iter().enumerate() {
         // The chart's branch of a top-level row is its position among them.
         let swatch = hsla(usage_chart::fill(row.kind == ShownKind::Other, index, 1));
@@ -167,7 +168,7 @@ pub(crate) fn chart_panel(
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(15.0))
+                                    .text_size(px(scale::scaled(cx, 15.0)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors.strong)
                                     .child(format_bytes(measured)),
@@ -175,7 +176,7 @@ pub(crate) fn chart_panel(
                             .child(
                                 div()
                                     .font_family(bolt::fonts::editor_family(cx))
-                                    .text_size(px(10.0))
+                                    .text_size(px(scale::mono(cx)))
                                     .text_color(colors.muted)
                                     .child("measuring"),
                             ),
@@ -281,7 +282,7 @@ pub(crate) fn chart_panel(
                             div()
                                 .max_w(px(120.0))
                                 .truncate()
-                                .text_size(px(15.0))
+                                .text_size(px(scale::scaled(cx, 15.0)))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors.strong)
                                 .child(centre_name),
@@ -289,7 +290,7 @@ pub(crate) fn chart_panel(
                         .child(
                             div()
                                 .font_family(bolt::fonts::editor_family(cx))
-                                .text_size(px(11.0))
+                                .text_size(px(scale::mono(cx)))
                                 .text_color(colors.muted)
                                 .child(format_bytes(tree.total(root))),
                         ),

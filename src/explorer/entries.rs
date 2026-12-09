@@ -39,6 +39,7 @@ use image::{Frame, RgbaImage};
 use super::actions::{MenuOn, RenameView};
 use super::dnd::{self, DropTarget};
 use super::panes::Side;
+use super::scale;
 use super::state::View;
 use super::view::{ENTRIES_CONTEXT, Explorer};
 use super::zoom::{
@@ -632,6 +633,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
             query,
             this.tab().state.search_status(),
             &colors,
+            scale::scaled(cx, 18.0),
         ));
     }
 
@@ -654,7 +656,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
                 .child(
                     div()
                         .text_color(colors.strong)
-                        .text_size(px(18.0))
+                        .text_size(px(scale::scaled(cx, 18.0)))
                         .child("This folder is empty"),
                 )
                 .child(empty_note),
@@ -672,16 +674,19 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
                 .items_center()
                 .gap(Spacing::SM)
                 .text_color(colors.muted)
-                .child(div().text_color(colors.strong).text_size(px(18.0)).child(
-                    if this.tab().state.query().is_empty() {
-                        "Nothing matches the filters".to_owned()
-                    } else {
-                        format!(
-                            "No matches for \u{201c}{}\u{201d}",
-                            this.tab().state.query()
-                        )
-                    },
-                ))
+                .child(
+                    div()
+                        .text_color(colors.strong)
+                        .text_size(px(scale::scaled(cx, 18.0)))
+                        .child(if this.tab().state.query().is_empty() {
+                            "Nothing matches the filters".to_owned()
+                        } else {
+                            format!(
+                                "No matches for \u{201c}{}\u{201d}",
+                                this.tab().state.query()
+                            )
+                        }),
+                )
                 .child(if this.tab().state.query().is_empty() {
                     "Remove a filter chip, or use Filter \u{203a} Clear all filters."
                 } else {
@@ -859,6 +864,7 @@ fn search_empty_state(
     query: &str,
     status: &super::state::SearchStatus,
     colors: &bolt::colors::Colors,
+    title_size: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let (title, note) = if query.is_empty() {
         (
@@ -891,7 +897,7 @@ fn search_empty_state(
         .child(
             div()
                 .text_color(colors.strong)
-                .text_size(px(18.0))
+                .text_size(px(title_size))
                 .child(title),
         )
         .child(note)

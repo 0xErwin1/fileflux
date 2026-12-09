@@ -31,6 +31,7 @@ use super::ops::Severity;
 use super::ops::paste::ClipMode;
 use super::panes::Side;
 use super::rubber::past_threshold;
+use super::scale;
 use super::view::Explorer;
 
 /// Where the dragged paths come from.
@@ -526,7 +527,7 @@ impl Render for DragPreview {
                     .bg(colors.raised)
                     .border_1()
                     .border_color(tint)
-                    .text_size(px(13.0))
+                    .text_size(px(scale::row(cx)))
                     .text_color(colors.strong)
                     .child(
                         Icon::new(icon(self.glyph))
@@ -721,7 +722,7 @@ pub(crate) fn split_strip(cx: &mut Context<Explorer>) -> gpui::Stateful<gpui::Di
         .bg(colors.raised.opacity(0.92))
         .border_l_2()
         .border_color(tint.opacity(0.5))
-        .text_size(px(13.0))
+        .text_size(px(scale::row(cx)))
         .text_color(colors.strong)
         .child(
             Icon::new(icon(gpui_kit_assets::IconName::PanelRight))

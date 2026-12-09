@@ -31,6 +31,7 @@ use super::session::{Phase, UsageSession};
 use super::tip::FullText as _;
 use super::treemap_view::kind_fill;
 use crate::explorer::icon;
+use crate::explorer::scale;
 use crate::explorer::util::format_modified;
 use crate::explorer::view::Explorer;
 
@@ -43,10 +44,6 @@ pub(crate) const FINDINGS_LIMIT: usize = 8;
 const PANEL_WIDTH: f32 = 320.0;
 const PANEL_PADDING: f32 = 14.0;
 const SWATCH: f32 = 8.0;
-/// The size of the panel's section label: the sidebar's sentence-case label
-/// (`sidebar.rs` `section_label`, 11 px at the default weight), not Bolt's
-/// uppercase `Label` role (`design/system.md` > Section label, rule 6).
-const SECTION_LABEL_SIZE: f32 = 11.0;
 /// The line heights of the panel's text, from the artboard's `05` panel: the
 /// design sets them, so the rows keep its rhythm instead of the text engine's
 /// default leading, which is three pixels taller per row.
@@ -231,7 +228,7 @@ fn section(text: &'static str, cx: &mut Context<Explorer>) -> gpui::AnyElement {
         .line_height(px(SECTION_LABEL_LINE))
         .child(
             Text::new(TextVariant::Body, text)
-                .font_size(px(SECTION_LABEL_SIZE))
+                .font_size(px(scale::header(cx)))
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(colors.muted),
         )
@@ -266,7 +263,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                     session.relative(&facts.path),
                 )
                 .font_family(mono.clone())
-                .text_size(px(12.0))
+                .text_size(px(scale::mono(cx)))
                 .line_height(px(PATH_LINE))
                 .text_color(colors.muted)
                 .truncate()
@@ -284,7 +281,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.0))
+                        .text_size(px(scale::row(cx)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors.strong)
                         .child(facts.name.clone()),
@@ -295,7 +292,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .text_size(px(12.0))
+                        .text_size(px(scale::caption(cx)))
                         .text_color(colors.muted)
                         .child(
                             div()
@@ -316,7 +313,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(16.0))
+                        .text_size(px(scale::scaled(cx, 16.0)))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(colors.strong)
                         .child(format_bytes(facts.bytes)),
@@ -324,7 +321,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                 .child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(px(scale::mono(cx)))
                         .text_color(colors.muted)
                         .child(format!("{:.1}% of the analysis", facts.share * 100.0)),
                 ),
@@ -338,7 +335,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.0))
+                    .text_size(px(scale::caption(cx)))
                     .text_color(colors.muted)
                     .child(label),
             )
@@ -346,7 +343,7 @@ fn selection_block(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::
                 div()
                     .flex_none()
                     .font_family(mono.clone())
-                    .text_size(px(12.0))
+                    .text_size(px(scale::mono(cx)))
                     .text_color(colors.foreground)
                     .child(value),
             )
@@ -392,7 +389,7 @@ fn findings_block(
     if let Some(note) = findings_note(session) {
         list = list.child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.muted)
                 .child(note),
         );
@@ -401,7 +398,7 @@ fn findings_block(
     if session.findings.is_empty() {
         list = list.child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.muted)
                 .child("Nothing stands out: no regenerable folder, no stale worktree."),
         );
@@ -464,7 +461,7 @@ fn findings_block(
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.0))
+                                        .text_size(px(scale::caption(cx)))
                                         .text_color(colors.muted)
                                         .child(found.line.clone()),
                                 )
@@ -472,7 +469,7 @@ fn findings_block(
                                     div()
                                         .flex_none()
                                         .font_family(mono.clone())
-                                        .text_size(px(12.0))
+                                        .text_size(px(scale::mono(cx)))
                                         .text_color(colors.strong)
                                         .child(format_bytes(found.bytes)),
                                 ),
@@ -486,7 +483,7 @@ fn findings_block(
                                     relative.clone(),
                                 )
                                 .font_family(mono.clone())
-                                .text_size(px(12.0))
+                                .text_size(px(scale::mono(cx)))
                                 .line_height(px(TEXT_LINE))
                                 .text_color(colors.foreground)
                                 .truncate()
@@ -541,7 +538,7 @@ fn marked_block(
                 .items_baseline()
                 .gap(px(10.0))
                 .line_height(px(TEXT_LINE))
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.muted)
                 .child(format!("{} {folder_word}", summary.count))
                 .child(
@@ -561,7 +558,7 @@ fn marked_block(
                 .gap(px(2.0))
                 .line_height(px(TEXT_LINE))
                 .font_family(mono.clone())
-                .text_size(px(12.0))
+                .text_size(px(scale::mono(cx)))
                 .text_color(colors.muted)
                 .child(match projection.free {
                     Some(free) => format!("{} free", format_bytes(free)),
@@ -583,7 +580,7 @@ fn marked_block(
                 .items_center()
                 .gap(px(6.0))
                 .line_height(px(TEXT_LINE))
-                .text_size(px(11.0))
+                .text_size(px(scale::mono(cx)))
                 .font_family(mono.clone())
                 .text_color(colors.warning)
                 .child(
@@ -610,7 +607,7 @@ fn marked_block(
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_size(px(12.0))
+            .text_size(px(scale::caption(cx)))
             .text_color(colors.warning)
             .child(
                 Icon::new(icon(gpui_kit_assets::IconName::TriangleAlert))

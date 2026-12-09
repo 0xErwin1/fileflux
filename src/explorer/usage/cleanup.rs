@@ -37,6 +37,7 @@ use gpui_component::ActiveTheme;
 
 use super::session::{UsageSession, relative_path};
 use super::tip::FullText as _;
+use crate::explorer::scale;
 use crate::explorer::util::format_modified;
 use crate::explorer::view::Explorer;
 
@@ -284,7 +285,7 @@ pub(crate) fn render(
                 .items_center()
                 .border_b_1()
                 .border_color(colors.line)
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.muted)
                 .child(div().flex_none().w(px(CHECK_WIDTH)))
@@ -399,7 +400,7 @@ fn progress_line(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<g
                 div()
                     .flex_none()
                     .font_family(bolt::fonts::editor_family(cx))
-                    .text_size(px(12.0))
+                    .text_size(px(scale::mono(cx)))
                     .text_color(colors.muted)
                     .child(label),
             )
@@ -436,7 +437,7 @@ fn group_line(
             .px(px(CELL_PADDING))
             .text_right()
             .font_family(mono.clone())
-            .text_size(px(12.0))
+            .text_size(px(scale::mono(cx)))
     };
     div()
         .id(gpui::ElementId::Name(
@@ -478,7 +479,7 @@ fn group_line(
                 .items_baseline()
                 .gap(px(8.0))
                 .px(px(CELL_PADDING))
-                .text_size(px(13.0))
+                .text_size(px(scale::row(cx)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(colors.strong)
                 .cursor_pointer()
@@ -514,7 +515,7 @@ fn group_line(
                     div()
                         .flex_none()
                         .font_family(mono.clone())
-                        .text_size(px(12.0))
+                        .text_size(px(scale::mono(cx)))
                         .font_weight(gpui::FontWeight::NORMAL)
                         .child(format!(
                             "{} {}",
@@ -530,7 +531,7 @@ fn group_line(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.0))
+                        .text_size(px(scale::caption(cx)))
                         .font_weight(gpui::FontWeight::NORMAL)
                         .text_color(colors.muted)
                         .child(group.note()),
@@ -577,7 +578,7 @@ fn folder_line(
             .px(px(CELL_PADDING))
             .text_right()
             .font_family(mono.clone())
-            .text_size(px(12.0))
+            .text_size(px(scale::mono(cx)))
     };
     div()
         .id(gpui::ElementId::Name(
@@ -623,7 +624,7 @@ fn folder_line(
                 .px(px(CELL_PADDING))
                 .truncate()
                 .font_family(mono.clone())
-                .text_size(px(12.0))
+                .text_size(px(scale::mono(cx)))
                 .text_color(if checked {
                     colors.strong
                 } else {
@@ -641,7 +642,7 @@ fn folder_line(
                 .w(px(HINT_WIDTH))
                 .px(px(CELL_PADDING))
                 .truncate()
-                .text_size(px(12.0))
+                .text_size(px(scale::caption(cx)))
                 .text_color(colors.muted)
                 .child(folder.hint.clone()),
         )

@@ -27,6 +27,7 @@ use super::actions::MenuOn;
 use super::dnd::{self, DropTarget};
 use super::icon;
 use super::panes::Side;
+use super::scale;
 use super::state::{Transition, View};
 use super::tabs::Placement;
 use super::util::{self, CrumbKind};
@@ -562,7 +563,7 @@ fn crumb_bar(this: &Explorer, width: f32, cx: &mut Context<Explorer>) -> Statefu
                 .px(px(7.0))
                 .flex()
                 .items_center()
-                .text_size(px(13.0))
+                .text_size(px(scale::row(cx)))
                 .text_color(colors.muted)
                 .cursor_pointer()
                 .hover(|segment| segment.text_color(colors.foreground))
@@ -599,7 +600,7 @@ fn crumb_bar(this: &Explorer, width: f32, cx: &mut Context<Explorer>) -> Statefu
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_size(px(13.0))
+            .text_size(px(scale::row(cx)))
             .text_color(if is_last { colors.strong } else { colors.muted })
             .on_click(cx.listener({
                 let target = target.clone();
