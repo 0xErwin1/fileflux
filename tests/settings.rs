@@ -1221,7 +1221,7 @@ fn resetting_an_invalid_sort_still_migrates_the_hidden_files_default() {
 // --- the type scale and the collapsed sidebar sections ------------------------
 
 use fileflux::core::sidebar_sections::{CollapsedSections, SidebarSection};
-use fileflux::core::type_scale::TypeScale;
+use fileflux::core::type_scale::{ScaleRole, TypeScale};
 
 /// A settings.toml written before the type scale and the collapsed sections
 /// existed loads without a notice, with the defaults, and keeps its own keys.
@@ -1345,4 +1345,51 @@ fn a_hand_edited_scale_is_clamped_when_the_preferences_are_sanitized() {
         TypeScale::default().header,
         "nan is the default"
     );
+}
+
+/// What the Settings sliders write survives a save and a load exactly, one
+/// role at a time and through the reset actions, and each saved file stays
+/// readable by the loader without a notice.
+#[test]
+fn values_edited_in_settings_round_trip_and_the_resets_are_saved() {
+    let scratch = Scratch::new("edited-type-scale");
+    let path = scratch.path().join("fileflux/settings.toml");
+    let saved = |scale: TypeScale| {
+        let mut settings = Settings::default();
+        settings.preferences.type_scale = scale;
+        save_settings(&path, &settings).expect("settings save");
+        let loaded = load_settings(&path, now());
+        assert_eq!(loaded.notice, None);
+        loaded.value.preferences.type_scale
+    };
+
+    let edited = TypeScale::default()
+        .with(ScaleRole::Global, 110.0)
+        .with(ScaleRole::Row, 15.5)
+        .with(ScaleRole::Header, 11.5)
+        .with(ScaleRole::Caption, 14.0)
+        .with(ScaleRole::Mono, 13.5);
+    assert_eq!(saved(edited), edited);
+    assert_eq!(
+        saved(edited.reset(ScaleRole::Row)).row,
+        14.0,
+        "a reset is what the next launch loads"
+    );
+    assert_eq!(saved(edited.reset_all()), TypeScale::default());
+    assert_eq!(saved(edited.use_bolt()), TypeScale::BOLT);
+}
+
+/// A file the Settings screen wrote and a user edited by hand still loads:
+/// the values are read as written and clamped by the sanitizing step.
+#[test]
+fn bolts_sizes_written_to_the_file_are_inside_the_clamps() {
+    let scratch = Scratch::new("bolt-type-scale");
+    let path = scratch.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        "version = 2\n[preferences.type_scale]\nglobal_percent = 100\nrow = 13.0\nheader = 11.0\ncaption = 12.0\nmono = 12.0\n",
+    )
+    .expect("fixture writes");
+    let preferences = load_settings(&path, now()).value.preferences.sanitized();
+    assert_eq!(preferences.type_scale, TypeScale::BOLT);
 }
