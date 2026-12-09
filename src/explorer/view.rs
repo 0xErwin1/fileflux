@@ -3371,6 +3371,14 @@ impl Explorer {
         2.0 * IslandMetrics::GAP.as_f32() + sidebar
     }
 
+    /// Opens or closes the details panel: Ctrl+I, Properties and the panel's
+    /// close button all go through here, so the remembered setting
+    /// (`inspector_open`) never differs between them.
+    pub(crate) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector_open = !self.inspector_open;
+        cx.notify();
+    }
+
     /// Whether the details panel draws at this window width.
     fn inspector_wanted(&self, window: &Window) -> bool {
         // The split view has no room for the panel beside two panes, and the
@@ -4261,8 +4269,7 @@ impl Render for Explorer {
                 this.navigate(Transition::Visit(current), window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _window, cx| {
-                this.inspector_open = !this.inspector_open;
-                cx.notify();
+                this.toggle_inspector(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

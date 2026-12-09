@@ -460,7 +460,7 @@ When an operation fails, the toast says which item and why, in plain words, neve
 
 ## Details panel
 
-A panel on the right (300 px by default, resizable) that describes the selection and edits its permissions and group, toggled by the toolbar button or Ctrl+I. It is open by default and hides itself when the window is too narrow to leave the entries 520 px.
+A panel on the right (300 px by default, resizable) that describes the selection and edits its permissions and group, toggled by the toolbar button or Ctrl+I, and closed by the **×** button at its top right corner (it does what Ctrl+I does, and the choice is remembered). It is open by default and hides itself when the window is too narrow to leave the entries 520 px.
 
 | Selection | Shows |
 |---|---|

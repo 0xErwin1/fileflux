@@ -1866,10 +1866,7 @@ impl Explorer {
             MenuCommand::Launch => self.launch_selected_desktop_file(window, cx),
             MenuCommand::Rename => self.start_rename(window, cx),
             MenuCommand::CopyPath => self.copy_selected_paths(cx),
-            MenuCommand::Properties => {
-                self.inspector_open = !self.inspector_open;
-                cx.notify();
-            }
+            MenuCommand::Properties => self.toggle_inspector(cx),
             MenuCommand::MoveToTrash => self.trash_selected(window, cx),
             MenuCommand::DeletePermanently => self.delete_selected(window, cx),
             MenuCommand::NewFolder => self.create_new(NewKind::Folder, window, cx),

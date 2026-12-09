@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bolt::controls::Button;
 use bolt::primitives::Icon;
 use fileflux::core::du::{self, DiskUsage, Progress, WalkEnd};
 use fileflux::core::places::format_bytes;
@@ -648,15 +649,32 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
     };
     // The editor of the selected entries (a real folder only).
     body.extend(super::permissions::render(this, cx));
+    // The close button floats over the preview's top-right corner and stays
+    // put while the body scrolls, so the layout below it does not move.
+    let close = div().absolute().top(px(4.0)).right(px(4.0)).child(
+        Button::new("explorer-inspector-close", "Close details")
+            .ghost()
+            .icon_only()
+            .icon(icon(gpui_kit_assets::IconName::X))
+            .tooltip("Close details (Ctrl+I)")
+            .on_click(cx.listener(|this, _event, _window, cx| this.toggle_inspector(cx))),
+    );
     div()
         .id("explorer-inspector")
+        .relative()
         .flex_none()
         .w(px(this.details_width))
         .h_full()
         .border_l_1()
         .border_color(colors.line)
-        .overflow_y_scroll()
-        .child(div().flex().flex_col().w_full().pb(px(16.0)).children(body))
+        .child(
+            div()
+                .id("explorer-inspector-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(div().flex().flex_col().w_full().pb(px(16.0)).children(body)),
+        )
+        .child(close)
 }
 
 /// The preview box: 180 px, background token, 1 px line border.
