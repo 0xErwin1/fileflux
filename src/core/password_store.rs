@@ -217,6 +217,108 @@ pub fn apply_to_keyring(
     Ok(())
 }
 
+/// What an edit does to the saved password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordOp {
+    /// Leave the keyring alone.
+    Keep,
+    /// Save the typed password under the (new) key.
+    Set,
+    /// Carry the old key's password over to the new key.
+    Move,
+    /// Delete the account's password.
+    Forget,
+}
+
+/// What an edit of a saved server does in the keyring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditPlan {
+    pub password: PasswordOp,
+    /// Delete the old key's entry: the account changed and no other saved
+    /// server still uses it.
+    pub delete_old: bool,
+}
+
+/// How a saved server was edited.
+#[derive(Debug)]
+pub struct EditInput<'a> {
+    pub old: &'a ServerUri,
+    pub new: &'a ServerUri,
+    /// The other saved servers (without the one being edited).
+    pub others: &'a [ServerUri],
+    /// Remember password is ticked.
+    pub remember: bool,
+    /// The password field holds a password.
+    pub typed: bool,
+    /// What the field holds is not what the keyring had when the edit opened.
+    pub typed_changed: bool,
+}
+
+/// Decides the keyring half of an edit. The account is the key
+/// ([`server_secret_key`]): when it changed, the password moves to the new
+/// key, and the old entry goes only when no other saved server uses it; an
+/// edit that changes neither the account nor the password touches nothing.
+#[must_use]
+pub fn edit_plan(input: &EditInput<'_>) -> EditPlan {
+    let old_key = server_secret_key(input.old);
+    let key_changed = old_key != server_secret_key(input.new);
+    let shared = input
+        .others
+        .iter()
+        .any(|other| server_secret_key(other) == old_key);
+    let delete_old = key_changed && !shared;
+    let password = match (input.remember, input.typed, key_changed) {
+        (false, _, true) => PasswordOp::Keep,
+        (false, _, false) => PasswordOp::Forget,
+        (true, true, changed) if input.typed_changed || changed => PasswordOp::Set,
+        (true, true, _) => PasswordOp::Keep,
+        (true, false, true) => PasswordOp::Move,
+        (true, false, false) => PasswordOp::Keep,
+    };
+    EditPlan {
+        password,
+        delete_old,
+    }
+}
+
+/// Runs the keyring half of an edit; blocking, so off the UI thread. The new
+/// entry is written before the old one is deleted, and a failed write leaves
+/// the old entry in place.
+///
+/// # Errors
+///
+/// The step that failed and why.
+pub fn apply_edit(
+    store: &dyn SecretStore,
+    input: &EditInput<'_>,
+    plan: &EditPlan,
+    typed: Option<&SecretString>,
+) -> Result<(), (Action, SecretError)> {
+    match plan.password {
+        PasswordOp::Keep => {}
+        PasswordOp::Set => {
+            if let Some(password) = typed {
+                remember_password(store, input.new, password)
+                    .map_err(|error| (Action::Save, error))?;
+            }
+        }
+        PasswordOp::Move => {
+            let found = stored_password(store, input.old).map_err(|error| (Action::Save, error))?;
+            if let Some(password) = found {
+                remember_password(store, input.new, &password)
+                    .map_err(|error| (Action::Save, error))?;
+            }
+        }
+        PasswordOp::Forget => {
+            forget_password(store, input.old).map_err(|error| (Action::Forget, error))?;
+        }
+    }
+    if plan.delete_old {
+        forget_password(store, input.old).map_err(|error| (Action::Forget, error))?;
+    }
+    Ok(())
+}
+
 /// The notice for a failed keyring call. A timeout is indeterminate (the call
 /// may still complete later), so it says so instead of claiming nothing
 /// changed. Never holds a password.
@@ -1084,6 +1186,144 @@ mod tests {
             apply_to_keyring(&store, &uri, Some(&password("pw")), true),
             Err((Action::Save, SecretError::Locked(Access::Write)))
         );
+    }
+
+    fn su(text: &str) -> ServerUri {
+        ServerUri::parse(text).expect("valid")
+    }
+
+    fn edit<'a>(
+        old: &'a ServerUri,
+        new: &'a ServerUri,
+        others: &'a [ServerUri],
+        remember: bool,
+        typed: Option<bool>,
+    ) -> EditInput<'a> {
+        EditInput {
+            old,
+            new,
+            others,
+            remember,
+            typed: typed.is_some(),
+            typed_changed: typed == Some(true),
+        }
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_account_and_the_password_touches_nothing() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://bob@h/b"));
+        let plan = edit_plan(&edit(&old, &new, &[], true, Some(false)));
+        assert_eq!(
+            plan,
+            EditPlan {
+                password: PasswordOp::Keep,
+                delete_old: false
+            }
+        );
+        let plan = edit_plan(&edit(&old, &new, &[], true, None));
+        assert_eq!(plan.password, PasswordOp::Keep);
+    }
+
+    #[test]
+    fn a_changed_account_moves_the_password_and_drops_the_old_entry() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://ann@h/a"));
+        let store = FakeSecretStore::new();
+        remember_password(&store, &old, &password("pw")).expect("saved");
+        let input = edit(&old, &new, &[], true, None);
+        let plan = edit_plan(&input);
+        assert_eq!(
+            plan,
+            EditPlan {
+                password: PasswordOp::Move,
+                delete_old: true
+            }
+        );
+        apply_edit(&store, &input, &plan, None).expect("moved");
+        assert!(matches!(stored_password(&store, &new), Ok(Some(s)) if s.expose_secret() == "pw"));
+        assert!(matches!(stored_password(&store, &old), Ok(None)));
+    }
+
+    #[test]
+    fn the_old_entry_stays_while_another_saved_server_uses_the_account() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://bob@other/a"));
+        let others = [su("sftp://bob@h/b")];
+        let store = FakeSecretStore::new();
+        remember_password(&store, &old, &password("pw")).expect("saved");
+        let input = edit(&old, &new, &others, true, None);
+        let plan = edit_plan(&input);
+        assert_eq!(
+            plan,
+            EditPlan {
+                password: PasswordOp::Move,
+                delete_old: false
+            }
+        );
+        apply_edit(&store, &input, &plan, None).expect("copied");
+        assert!(matches!(stored_password(&store, &new), Ok(Some(_))));
+        assert!(
+            matches!(stored_password(&store, &old), Ok(Some(_))),
+            "still shared"
+        );
+    }
+
+    #[test]
+    fn a_typed_password_replaces_the_one_under_the_new_key() {
+        let (old, new) = (su("sftp://bob@h/a"), su("smb://bob@h/a"));
+        let store = FakeSecretStore::new();
+        remember_password(&store, &old, &password("old")).expect("saved");
+        let input = edit(&old, &new, &[], true, Some(true));
+        let plan = edit_plan(&input);
+        assert_eq!(plan.password, PasswordOp::Set);
+        apply_edit(&store, &input, &plan, Some(&password("new"))).expect("saved");
+        assert!(matches!(stored_password(&store, &new), Ok(Some(s)) if s.expose_secret() == "new"));
+        assert!(matches!(stored_password(&store, &old), Ok(None)));
+        let same_key = edit_plan(&edit(&old, &old, &[], true, Some(true)));
+        assert_eq!(
+            same_key.password,
+            PasswordOp::Set,
+            "a new password for the same account"
+        );
+        assert!(!same_key.delete_old);
+    }
+
+    #[test]
+    fn unticking_remember_forgets_the_account_or_drops_the_old_entry() {
+        let old = su("sftp://bob@h/a");
+        let same = edit_plan(&edit(&old, &su("sftp://bob@h/b"), &[], false, None));
+        assert_eq!(
+            same,
+            EditPlan {
+                password: PasswordOp::Forget,
+                delete_old: false
+            }
+        );
+        let moved = edit_plan(&edit(&old, &su("sftp://ann@h/a"), &[], false, None));
+        assert_eq!(
+            moved,
+            EditPlan {
+                password: PasswordOp::Keep,
+                delete_old: true
+            }
+        );
+        let shared = [su("sftp://bob@h/z")];
+        let kept = edit_plan(&edit(&old, &su("sftp://ann@h/a"), &shared, false, None));
+        assert!(!kept.delete_old);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_entry_in_place() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://ann@h/a"));
+        let store = FakeSecretStore::new();
+        remember_password(&store, &old, &password("pw")).expect("saved");
+        store.set_fail_set(true);
+        let input = edit(&old, &new, &[], true, None);
+        let plan = edit_plan(&input);
+        assert_eq!(
+            apply_edit(&store, &input, &plan, None),
+            Err((Action::Save, SecretError::Locked(Access::Write)))
+        );
+        store.set_fail_set(false);
+        assert!(matches!(stored_password(&store, &old), Ok(Some(_))));
     }
 
     #[test]

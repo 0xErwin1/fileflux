@@ -90,6 +90,14 @@ impl NetworkBookmark {
     }
 }
 
+/// A network bookmark's label as written: trimmed, and none when empty or
+/// holding a control character (it would split the line).
+fn clean_label(label: Option<&str>) -> Option<&str> {
+    label
+        .map(str::trim)
+        .filter(|label| !label.is_empty() && !label.chars().any(char::is_control))
+}
+
 /// One line of the file with its terminator, as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Line {
@@ -273,16 +281,95 @@ impl BookmarkFile {
         true
     }
 
+    /// The index of the first line of the network bookmark `uri`.
+    fn network_line(&self, uri: &ServerUri) -> Option<usize> {
+        self.lines.iter().position(|line| {
+            line.network
+                .as_ref()
+                .is_some_and(|known| known.uri.same_as(uri))
+        })
+    }
+
+    /// Sets the label of the first line of the network bookmark `uri`; the
+    /// address stays as written and so does the line's ending. Whether the
+    /// line changed.
+    fn relabel_network(&mut self, uri: &ServerUri, label: Option<&str>) -> bool {
+        let label = clean_label(label).map(str::to_owned);
+        let Some(index) = self.network_line(uri) else {
+            return false;
+        };
+        let Some(line) = self.lines.get_mut(index) else {
+            return false;
+        };
+        if line
+            .network
+            .as_ref()
+            .is_some_and(|known| known.title == label)
+        {
+            return false;
+        }
+        let text = content(&line.raw);
+        let address = text.split(|&byte| byte == b' ').next().unwrap_or_default();
+        let ending = line.raw.get(text.len()..).unwrap_or_default().to_vec();
+        let mut raw = address.to_vec();
+        if let Some(label) = &label {
+            raw.push(b' ');
+            raw.extend_from_slice(label.as_bytes());
+        }
+        raw.extend_from_slice(&ending);
+        *line = parse_line(&raw);
+        true
+    }
+
+    /// Replaces the first line of the network bookmark `old` with `new` and
+    /// `label`, in place: its position and line ending stay. Appends `new`
+    /// when `old` is not there; when another line is `new` already the old
+    /// line is dropped instead. Whether anything changed.
+    fn replace_network(&mut self, old: &ServerUri, new: &ServerUri, label: Option<&str>) -> bool {
+        let label = clean_label(label);
+        let Some(index) = self.network_line(old) else {
+            return self.append_network(new, label);
+        };
+        let taken = self.lines.iter().enumerate().any(|(at, line)| {
+            at != index
+                && line
+                    .network
+                    .as_ref()
+                    .is_some_and(|known| known.uri.same_as(new))
+        });
+        if taken && !old.same_as(new) {
+            self.lines.remove(index);
+            return true;
+        }
+        let Some(line) = self.lines.get_mut(index) else {
+            return false;
+        };
+        let unchanged = line
+            .network
+            .as_ref()
+            .is_some_and(|known| known.uri.same_as(new) && known.title.as_deref() == label);
+        if unchanged {
+            return false;
+        }
+        let text = content(&line.raw);
+        let ending = line.raw.get(text.len()..).unwrap_or_default().to_vec();
+        let mut raw = new.to_string().into_bytes();
+        if let Some(label) = label {
+            raw.push(b' ');
+            raw.extend_from_slice(label.as_bytes());
+        }
+        raw.extend_from_slice(&ending);
+        *line = parse_line(&raw);
+        true
+    }
+
     /// Appends the network bookmark `uri` (as `uri label`) unless it is one
     /// already; whether it did. Other lines keep their bytes.
     fn append_network(&mut self, uri: &ServerUri, label: Option<&str>) -> bool {
         if self.network().iter().any(|known| known.uri.same_as(uri)) {
             return false;
         }
-        // A label with a control character would split the line.
-        let label = label
-            .map(str::trim)
-            .filter(|label| !label.is_empty() && !label.chars().any(char::is_control));
+        let label = clean_label(label);
         let eol = self.eol();
         if let Some(last) = self.lines.last_mut()
             && !last.raw.ends_with(b"\n")
@@ -549,6 +636,40 @@ pub fn remove(path: &Path, folder: &Path) -> io::Result<bool> {
 /// Any I/O failure; the file is left as it was.
 pub fn add_network(path: &Path, uri: &ServerUri, label: Option<&str>) -> io::Result<bool> {
     update(path, &mut || {}, |file| file.append_network(uri, label))
+}
+
+/// Sets the label of the network bookmark `uri` (the first line of it); an
+/// empty label clears it, so the sidebar shows host and path. `false` when
+/// there is no such bookmark or it has that label already (nothing is
+/// written). A label with a control character counts as empty, like in
+/// [`add_network`]. Every other line keeps its bytes.
+///
+/// # Errors
+///
+/// Any I/O failure; the file is left as it was.
+pub fn rename_network(path: &Path, uri: &ServerUri, label: &str) -> io::Result<bool> {
+    update(path, &mut || {}, |file| {
+        file.relabel_network(uri, Some(label))
+    })
+}
+
+/// Replaces the network bookmark `old` with `new` and `label` where it
+/// stands (position and line ending kept); appends `new` when `old` is not
+/// there. `false` when nothing would change (nothing is written). Every
+/// other line keeps its bytes.
+///
+/// # Errors
+///
+/// Any I/O failure; the file is left as it was.
+pub fn replace_network(
+    path: &Path,
+    old: &ServerUri,
+    new: &ServerUri,
+    label: Option<&str>,
+) -> io::Result<bool> {
+    update(path, &mut || {}, |file| {
+        file.replace_network(old, new, label)
+    })
 }
 
 /// Removes every line of the network bookmark `uri`; `false` when there was

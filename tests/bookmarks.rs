@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fileflux::core::bookmarks::{
     Bookmark, add, add_network, add_observed, bookmarks_path, file_uri, merge, parse, read, remove,
-    rename, reorder,
+    rename, rename_network, reorder, replace_network,
 };
 use fileflux::core::network::ServerUri;
 
@@ -732,4 +732,175 @@ fn a_read_only_directory_fails_and_leaves_the_file_alone() {
     }
     assert!(result.is_err());
     assert_eq!(std::fs::read(&file).expect("reads"), b"file:///a A\n");
+}
+
+// --- renaming and editing a saved server ---------------------------------------
+
+const LINES: &[u8] = b"# mine\r\nfile:///home/me/Music Music\r\nsftp://bob@h/srv Old\r\nsmb://nas/media\r\nx-special://odd\r\n";
+
+#[test]
+fn renaming_a_server_rewrites_only_its_line_and_keeps_every_other_byte() {
+    let scratch = Scratch::new("rename-network");
+    let file = scratch.write(LINES);
+    assert!(rename_network(&file, &server("sftp://bob@h/srv"), "Work").expect("renamed"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"# mine\r\nfile:///home/me/Music Music\r\nsftp://bob@h/srv Work\r\nsmb://nas/media\r\nx-special://odd\r\n"
+    );
+    assert!(rename_network(&file, &server("smb://nas/media"), "NAS").expect("labelled"));
+    let after = std::fs::read(&file).expect("reads");
+    assert!(after.ends_with(b"smb://nas/media NAS\r\nx-special://odd\r\n"));
+}
+
+#[test]
+fn an_empty_label_clears_it_and_the_sidebar_shows_host_and_path() {
+    let scratch = Scratch::new("rename-network-empty");
+    let file = scratch.write(LINES);
+    assert!(rename_network(&file, &server("sftp://bob@h/srv"), "  ").expect("cleared"));
+    let bytes = std::fs::read(&file).expect("reads");
+    assert!(bytes.windows(22).any(|w| w == b"sftp://bob@h/srv\r\nsmb:"));
+    let network = parse(&bytes).network();
+    assert_eq!(network[0].title, None);
+    assert_eq!(network[0].display_name(), "h/srv");
+}
+
+#[test]
+fn renaming_to_the_same_label_or_an_unknown_server_writes_nothing() {
+    let scratch = Scratch::new("rename-network-noop");
+    let file = scratch.write(LINES);
+    assert!(!rename_network(&file, &server("sftp://bob@h/srv"), "Old").expect("same"));
+    assert!(!rename_network(&file, &server("sftp://ann@h/srv"), "X").expect("unknown"));
+    assert_eq!(std::fs::read(&file).expect("reads"), LINES);
+}
+
+#[test]
+fn a_label_with_a_control_character_is_dropped_like_add_network_does() {
+    let scratch = Scratch::new("rename-network-ctl");
+    let file = scratch.write(b"sftp://bob@h/srv Old\n");
+    assert!(rename_network(&file, &server("sftp://bob@h/srv"), "a\tb").expect("cleared"));
+    assert_eq!(std::fs::read(&file).expect("reads"), b"sftp://bob@h/srv\n");
+    let file = scratch.write(b"sftp://bob@h/srv Old\n");
+    assert!(rename_network(&file, &server("sftp://bob@h/srv"), "a\rb").expect("cleared"));
+    assert_eq!(std::fs::read(&file).expect("reads"), b"sftp://bob@h/srv\n");
+}
+
+#[test]
+fn the_line_of_a_server_spelling_its_default_port_is_renamed_as_written() {
+    let scratch = Scratch::new("rename-network-port");
+    let file = scratch.write(b"sftp://bob@h:22/srv\n");
+    assert!(rename_network(&file, &server("sftp://bob@h/srv"), "W").expect("renamed"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"sftp://bob@h:22/srv W\n"
+    );
+}
+
+#[test]
+fn replacing_a_server_keeps_its_place_and_line_ending() {
+    let scratch = Scratch::new("replace-network");
+    let file = scratch.write(LINES);
+    let changed = replace_network(
+        &file,
+        &server("sftp://bob@h/srv"),
+        &server("sftp://ann@other:2222/data"),
+        Some("Data"),
+    )
+    .expect("replaced");
+    assert!(changed);
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"# mine\r\nfile:///home/me/Music Music\r\nsftp://ann@other:2222/data Data\r\nsmb://nas/media\r\nx-special://odd\r\n"
+    );
+}
+
+#[test]
+fn replacing_without_a_label_writes_no_label() {
+    let scratch = Scratch::new("replace-network-nolabel");
+    let file = scratch.write(b"sftp://bob@h/srv Old\nftp://z/\n");
+    assert!(
+        replace_network(
+            &file,
+            &server("sftp://bob@h/srv"),
+            &server("sftp://bob@h/new"),
+            None
+        )
+        .expect("replaced")
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"sftp://bob@h/new\nftp://z/\n"
+    );
+}
+
+#[test]
+fn an_edit_that_changes_nothing_writes_nothing() {
+    let scratch = Scratch::new("replace-network-noop");
+    let file = scratch.write(LINES);
+    assert!(
+        !replace_network(
+            &file,
+            &server("sftp://bob@h/srv"),
+            &server("sftp://bob@h:22/srv"),
+            Some("Old")
+        )
+        .expect("same")
+    );
+    assert_eq!(std::fs::read(&file).expect("reads"), LINES);
+}
+
+#[test]
+fn replacing_a_server_that_is_gone_appends_the_new_one() {
+    let scratch = Scratch::new("replace-network-gone");
+    let file = scratch.write(b"ftp://z/\n");
+    assert!(
+        replace_network(
+            &file,
+            &server("sftp://a@h/"),
+            &server("sftp://b@h/"),
+            Some("B")
+        )
+        .expect("appended")
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"ftp://z/\nsftp://b@h/ B\n"
+    );
+}
+
+#[test]
+fn editing_into_a_server_that_is_saved_already_merges_the_two_lines() {
+    let scratch = Scratch::new("replace-network-merge");
+    let file = scratch.write(b"sftp://a@h/ A\nsftp://b@h/ B\nftp://z/\n");
+    assert!(
+        replace_network(
+            &file,
+            &server("sftp://a@h/"),
+            &server("sftp://b@h/"),
+            Some("X")
+        )
+        .expect("merged")
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"sftp://b@h/ B\nftp://z/\n"
+    );
+}
+
+#[test]
+fn an_unterminated_last_line_stays_unterminated_when_replaced() {
+    let scratch = Scratch::new("replace-network-eof");
+    let file = scratch.write(b"file:///a A\nsftp://a@h/ A");
+    assert!(
+        replace_network(
+            &file,
+            &server("sftp://a@h/"),
+            &server("sftp://a@h/x"),
+            Some("A")
+        )
+        .expect("replaced")
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"file:///a A\nsftp://a@h/x A"
+    );
 }

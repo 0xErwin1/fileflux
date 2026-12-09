@@ -130,6 +130,7 @@ impl ConnectDialog {
     pub(crate) fn form(&self, cx: &gpui::App) -> ServerForm {
         let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
         ServerForm {
+            name: String::new(),
             protocol: self.protocol,
             host: text(&self.host),
             port: text(&self.port),

@@ -410,6 +410,8 @@ impl Protocol {
 /// built from it never holds one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerForm {
+    /// The Name field: the label of the saved server's bookmark.
+    pub name: String,
     pub protocol: Protocol,
     pub host: String,
     pub port: String,
@@ -635,6 +637,24 @@ pub fn preview(form: &ServerForm) -> String {
 }
 
 impl ServerForm {
+    /// The label the bookmark gets: the Name trimmed; none when empty (the
+    /// sidebar then shows host and path) or holding a control character,
+    /// which would split the bookmark line.
+    #[must_use]
+    pub fn bookmark_label(&self) -> Option<String> {
+        let name = self.name.trim();
+        (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
+    }
+
+    /// The form of a saved server: its fields and its label as the Name.
+    #[must_use]
+    pub fn from_bookmark(uri: &ServerUri, title: Option<&str>) -> Self {
+        Self {
+            name: title.unwrap_or_default().to_owned(),
+            ..Self::from_uri(uri)
+        }
+    }
+
     /// The form that describes `uri`: how a recent or saved server fills it.
     #[must_use]
     pub fn from_uri(uri: &ServerUri) -> Self {
@@ -663,6 +683,7 @@ impl ServerForm {
             (String::new(), decode(below))
         };
         Self {
+            name: String::new(),
             protocol,
             host: uri.host.clone(),
             port: uri.port.map(|port| port.to_string()).unwrap_or_default(),
@@ -699,6 +720,8 @@ pub enum PromptReply {
 #[derive(Debug, Default)]
 pub struct PasswordPolicy {
     first: Option<SecretString>,
+    /// The password typed in the form, kept for saving a failed connect.
+    typed: Option<SecretString>,
     delivered: Option<SecretString>,
     /// The user the person answered gio's User prompt with.
     answered_user: Option<String>,
@@ -709,8 +732,10 @@ impl PasswordPolicy {
     #[must_use]
     pub fn new(typed: Option<SecretString>, stored: Option<SecretString>) -> Self {
         let usable = |secret: &SecretString| !secret.expose_secret().is_empty();
+        let typed = typed.filter(usable);
         Self {
-            first: typed.filter(usable).or_else(|| stored.filter(usable)),
+            first: typed.clone().or_else(|| stored.filter(usable)),
+            typed,
             delivered: None,
             answered_user: None,
         }
@@ -746,6 +771,20 @@ impl PasswordPolicy {
     #[must_use]
     pub fn delivered(&self) -> Option<&SecretString> {
         self.delivered.as_ref()
+    }
+
+    /// The password to save when the connection failed: what gio received
+    /// for the account, else what was typed in the form, as typed and
+    /// unverified. Never one for another user than `uri`'s, and never a key
+    /// passphrase.
+    #[must_use]
+    pub fn unverified_for(&self, uri: &ServerUri) -> Option<&SecretString> {
+        if let Some(answered) = &self.answered_user
+            && *answered != ServerForm::from_uri(uri).user
+        {
+            return None;
+        }
+        self.delivered.as_ref().or(self.typed.as_ref())
     }
 
     /// [`Self::delivered`], only when it is the password of `uri`'s account:
@@ -844,6 +883,38 @@ pub fn mount_target(root: &Path, name: &str, uri: &ServerUri) -> PathBuf {
         target.push(segment);
     }
     target
+}
+
+/// Unmounts the gvfs mount `uri` made under `root`, after a connection test
+/// that mounted it only to check. Blocking (it waits for the mount directory
+/// and for gio): run it off the UI thread. `Ok(false)` when there is no such
+/// mount any more; an error is gio's own message.
+///
+/// # Errors
+///
+/// gio cannot be run, or fails to unmount.
+pub fn unmount_mounted(gio: &Path, root: &Path, uri: &ServerUri) -> Result<bool, String> {
+    let Some(mount) = wait_for_mount(root, uri, 20, Duration::from_millis(250)) else {
+        return Ok(false);
+    };
+    // The mount itself, not the folder inside it the address names.
+    let name = mounted_name(uri, &gvfs_names(root));
+    let target = name.map_or(mount, |name| root.join(name));
+    let output = child::command(gio)
+        .args(super::devices::gio_unmount_args(&target))
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| format!("could not run gio: {error}"))?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("gio failed without a message")
+        .to_owned())
 }
 
 /// The names in the gvfs directory `root`; only names are read, nothing is

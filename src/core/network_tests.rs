@@ -1610,3 +1610,118 @@ fn a_user_typed_for_a_form_without_one_is_a_different_account() {
     smb.typed_answer(&password_prompt(), &secret("pw"));
     assert!(smb.delivered_for(&uri("smb://HOME;ana@nas/m")).is_some());
 }
+
+// --- the Name field and the connection test -----------------------------------
+
+#[test]
+fn the_name_is_the_bookmark_label_and_empty_means_none() {
+    let mut f = form(Protocol::Sftp, "h");
+    assert_eq!(f.bookmark_label(), None);
+    f.name = "  Work server  ".to_owned();
+    assert_eq!(f.bookmark_label().as_deref(), Some("Work server"));
+    f.name = "   ".to_owned();
+    assert_eq!(f.bookmark_label(), None);
+    for bad in ["a\tb", "a\rb", "a\nb"] {
+        f.name = bad.to_owned();
+        assert_eq!(f.bookmark_label(), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn the_name_is_never_part_of_the_address() {
+    let mut f = form(Protocol::Sftp, "h");
+    f.name = "Work".to_owned();
+    assert_eq!(built(&f), "sftp://h/");
+    assert_eq!(preview(&f), "sftp://h/");
+}
+
+#[test]
+fn a_saved_server_fills_the_name_with_its_label() {
+    let target = uri("sftp://ana@h/srv");
+    assert_eq!(
+        ServerForm::from_bookmark(&target, Some("Work")).name,
+        "Work"
+    );
+    assert_eq!(ServerForm::from_bookmark(&target, None).name, "");
+    assert_eq!(ServerForm::from_uri(&target).name, "");
+    let f = ServerForm::from_bookmark(&target, Some("Work"));
+    assert_eq!(build_uri(&f), Ok(target));
+}
+
+#[test]
+fn a_test_mount_is_unmounted_by_gio_with_the_mount_path() {
+    let scratch = Scratch::new("test-unmount");
+    let root = scratch.path("gvfs");
+    std::fs::create_dir_all(root.join("sftp:host=example.com,user=bob")).expect("mount dir");
+    let dir = scratch.0.display();
+    let gio = scratch.gio(&format!("printf '%s\\n' \"$@\" > '{dir}/argv'"));
+    let result = super::unmount_mounted(&gio, &root, &uri("sftp://bob@example.com/srv/app"));
+    assert_eq!(result, Ok(true));
+    assert_eq!(
+        scratch.read("argv"),
+        format!(
+            "mount\n-u\n{}/sftp:host=example.com,user=bob\n",
+            root.display()
+        ),
+        "the mount, not the folder inside it"
+    );
+}
+
+#[test]
+fn a_failed_unmount_reports_gios_message() {
+    let scratch = Scratch::new("test-unmount-fail");
+    let root = scratch.path("gvfs");
+    std::fs::create_dir_all(root.join("sftp:host=h")).expect("mount dir");
+    let gio = scratch.gio("echo 'gio: busy' >&2; exit 1");
+    assert_eq!(
+        super::unmount_mounted(&gio, &root, &uri("sftp://h/")),
+        Err("gio: busy".to_owned())
+    );
+}
+
+#[test]
+fn a_failed_connect_keeps_the_typed_password_even_if_gio_never_asked() {
+    let target = uri("sftp://bob@h/");
+    let policy = PasswordPolicy::new(Some(secret("typed")), Some(secret("stored")));
+    assert_eq!(
+        policy
+            .unverified_for(&target)
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("typed")
+    );
+    assert!(policy.delivered().is_none(), "but it is not a verified one");
+    let none = PasswordPolicy::new(None, Some(secret("stored")));
+    assert!(
+        none.unverified_for(&target).is_none(),
+        "the stored one is already saved"
+    );
+}
+
+#[test]
+fn a_failed_connect_prefers_what_gio_received_and_never_a_passphrase_or_another_user() {
+    let target = uri("sftp://bob@h/");
+    let mut policy = PasswordPolicy::new(Some(secret("typed")), None);
+    assert!(matches!(
+        policy.reply(&password_prompt()),
+        PromptReply::Use(_)
+    ));
+    policy.typed_answer(&password_prompt(), &secret("retyped"));
+    assert_eq!(
+        policy
+            .unverified_for(&target)
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("retyped")
+    );
+    let key = Prompt::Text {
+        kind: PromptKind::Password,
+        label: "Password".to_owned(),
+        default: None,
+        message: vec!["Enter passphrase for secure key for h".to_owned()],
+    };
+    let mut keyed = PasswordPolicy::new(None, None);
+    keyed.typed_answer(&key, &secret("key-secret"));
+    assert!(keyed.unverified_for(&target).is_none());
+    let mut other = PasswordPolicy::new(Some(secret("typed")), None);
+    other.typed_answer(&user_prompt(), &secret("ann"));
+    assert!(other.unverified_for(&target).is_none(), "ann's, not bob's");
+}
