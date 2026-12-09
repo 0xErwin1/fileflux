@@ -1217,3 +1217,132 @@ fn resetting_an_invalid_sort_still_migrates_the_hidden_files_default() {
     assert_eq!(arrangement.sort_key, ArrangementPrefs::default().sort_key);
     assert_eq!(arrangement.sort_dir, ArrangementPrefs::default().sort_dir);
 }
+
+// --- the type scale and the collapsed sidebar sections ------------------------
+
+use fileflux::core::sidebar_sections::{CollapsedSections, SidebarSection};
+use fileflux::core::type_scale::TypeScale;
+
+/// A settings.toml written before the type scale and the collapsed sections
+/// existed loads without a notice, with the defaults, and keeps its own keys.
+#[test]
+fn an_old_settings_file_loads_the_default_scale_and_sections() {
+    let scratch = Scratch::new("old-type-scale");
+    let path = scratch.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        "version = 2\n[preferences]\nsidebar_width = 300\nsidebar_collapsed = true\n",
+    )
+    .expect("fixture writes");
+
+    let loaded = load_settings(&path, now());
+
+    assert_eq!(loaded.notice, None);
+    assert!(!loaded.migrated, "no migration for a new optional key");
+    let preferences = loaded.value.preferences;
+    assert_eq!(preferences.sidebar_width, 300);
+    assert!(preferences.sidebar_collapsed);
+    assert_eq!(preferences.type_scale, TypeScale::default());
+    assert_eq!(preferences.collapsed_sections, CollapsedSections::default());
+    assert!(
+        preferences
+            .collapsed_sections
+            .is_collapsed(SidebarSection::Unmounted)
+    );
+    assert!(
+        !preferences
+            .collapsed_sections
+            .is_collapsed(SidebarSection::Network)
+    );
+}
+
+/// A scale with only some keys keeps those and defaults the rest.
+#[test]
+fn a_partial_type_scale_takes_the_defaults_for_the_missing_keys() {
+    let scratch = Scratch::new("partial-type-scale");
+    let path = scratch.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        "version = 2\n[preferences.type_scale]\nrow = 15.0\nglobal_percent = 110\n",
+    )
+    .expect("fixture writes");
+
+    let scale = load_settings(&path, now()).value.preferences.type_scale;
+
+    assert_eq!(scale.row, 15.0);
+    assert_eq!(scale.global_percent, 110);
+    assert_eq!(scale.header, TypeScale::default().header);
+    assert_eq!(scale.mono, TypeScale::default().mono);
+}
+
+/// The scale and the folded sections survive a save and a load, and an
+/// empty list (everything expanded, Unmounted included) is not read as the
+/// missing-key default.
+#[test]
+fn the_type_scale_and_collapsed_sections_round_trip() {
+    let scratch = Scratch::new("scale-roundtrip");
+    let path = scratch.path().join("fileflux/settings.toml");
+
+    let mut settings = Settings::default();
+    settings.preferences.type_scale = TypeScale {
+        global_percent: 105,
+        row: 15.0,
+        header: 11.0,
+        caption: 12.5,
+        mono: 13.0,
+    };
+    let mut sections = CollapsedSections::default();
+    sections.toggle(SidebarSection::Favorites);
+    sections.toggle(SidebarSection::Devices);
+    settings.preferences.collapsed_sections = sections.clone();
+    save_settings(&path, &settings).expect("settings save");
+
+    let loaded = load_settings(&path, now());
+    assert_eq!(loaded.notice, None);
+    assert_eq!(loaded.value, settings);
+    assert!(
+        loaded
+            .value
+            .preferences
+            .collapsed_sections
+            .is_collapsed(SidebarSection::Devices)
+    );
+
+    // Everything expanded is saved as an empty list and stays expanded.
+    settings.preferences.collapsed_sections = CollapsedSections::none();
+    save_settings(&path, &settings).expect("settings save");
+    let reloaded = load_settings(&path, now()).value.preferences;
+    assert_eq!(reloaded.collapsed_sections, CollapsedSections::none());
+    assert!(
+        !reloaded
+            .collapsed_sections
+            .is_collapsed(SidebarSection::Unmounted)
+    );
+}
+
+/// A hand-edited scale outside its ranges is clamped by the same step that
+/// clamps the panel widths.
+#[test]
+fn a_hand_edited_scale_is_clamped_when_the_preferences_are_sanitized() {
+    let scratch = Scratch::new("wild-type-scale");
+    let path = scratch.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        "version = 2\n[preferences.type_scale]\nglobal_percent = 900\nrow = 0.5\nheader = nan\n",
+    )
+    .expect("fixture writes");
+
+    let scale = load_settings(&path, now())
+        .value
+        .preferences
+        .sanitized()
+        .type_scale;
+
+    assert_eq!(scale.global_percent, 120);
+    assert_eq!(scale.row, 11.0);
+    assert_eq!(
+        scale.header,
+        TypeScale::default().header,
+        "nan is the default"
+    );
+}

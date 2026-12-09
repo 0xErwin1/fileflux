@@ -65,6 +65,32 @@ compact_zoom = "small"
 
 A file without the keys (every file written before they existed, in version 1 or 2) draws medium, the size of before, so the version stays 2 and an older build can still read the file. A name the view has no level for, such as `list_zoom = "larger"`, makes the file invalid like any other wrongly typed value: it is kept aside and the defaults load.
 
+## Text sizes
+
+`[preferences.type_scale]` holds the text sizes Fileflux sets itself, in px: `row` (names in the list, the grid and the sidebar), `header` (the sidebar's section headers), `caption` (secondary text: muted cells, column headers, the status bar) and `mono` (sizes, percentages and sub-lines in the monospace face), plus `global_percent`, a multiplier applied to all four:
+
+```toml
+[preferences.type_scale]
+global_percent = 100
+row = 14.0
+header = 12.0
+caption = 13.0
+mono = 12.5
+```
+
+The values above are the defaults, one step above Bolt's own 13, 11, 12 and 12 px. A file without the table (every file written before it existed) loads them, and so does any key it omits, so the version stays 2 and an older build can still read the file. Values are clamped when read: `global_percent` to 85-120, `row` to 11-18, and `header`, `caption` and `mono` to 10-16; a value that is not a number takes its default. Only the text Fileflux sizes itself follows the scale; Bolt's own components (buttons, dialogs, menus) keep their sizes. The grid never draws a name or sub-line taller than its fixed line (17 px and 14 px), whatever the scale.
+
+## Collapsed sidebar sections
+
+`collapsed_sections` (under `[preferences]`) lists the sidebar sections that are folded, set by clicking a section header (or focusing it and pressing Enter or Space). The names are `places`, `favorites`, `network`, `analyzed`, `devices` and `unmounted` (the Unmounted group inside Devices):
+
+```toml
+[preferences]
+collapsed_sections = ["unmounted", "favorites"]
+```
+
+A file without the key shows every section expanded except Unmounted, which starts folded. `collapsed_sections = []` means everything is expanded, Unmounted included. An unknown name makes the file invalid like any other wrongly typed value: it is kept aside and the defaults load.
+
 ## What is saved and when
 
 `session.toml` records a Recent tab as `recent = true`, like `trash = true` for the Trash.

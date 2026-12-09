@@ -42,6 +42,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::Location;
+use super::sidebar_sections::CollapsedSections;
+use super::type_scale::TypeScale;
 use super::zoom::{CompactZoom, GridZoom, ListZoom};
 
 /// The `version` of the settings file this build reads and writes.
@@ -349,6 +351,13 @@ pub struct Preferences {
     /// The cell and icon size of the compact view; Medium when absent.
     pub compact_zoom: CompactZoom,
     pub sidebar_collapsed: bool,
+    /// The sidebar sections folded from their headers. A file written
+    /// before the key existed loads the default: everything expanded but
+    /// the Unmounted group.
+    pub collapsed_sections: CollapsedSections,
+    /// The text sizes Fileflux sets itself; a file written before the key
+    /// existed loads the defaults.
+    pub type_scale: TypeScale,
     /// The details panel (Ctrl+I) is open.
     pub details_open: bool,
     pub window_width: u32,
@@ -368,6 +377,8 @@ impl Default for Preferences {
             list_zoom: ListZoom::Medium,
             compact_zoom: CompactZoom::Medium,
             sidebar_collapsed: false,
+            collapsed_sections: CollapsedSections::default(),
+            type_scale: TypeScale::default(),
             details_open: true,
             window_width: DEFAULT_WINDOW.0,
             window_height: DEFAULT_WINDOW.1,
@@ -391,6 +402,7 @@ impl Preferences {
             .clamp(SPLIT_PERMILLE_RANGE.0, SPLIT_PERMILLE_RANGE.1);
         self.list_columns.sort_unstable();
         self.list_columns.dedup();
+        self.type_scale = self.type_scale.sanitized();
         self.window_width = self
             .window_width
             .clamp(WINDOW_WIDTH_RANGE.0, WINDOW_WIDTH_RANGE.1);

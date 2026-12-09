@@ -24,6 +24,7 @@ use bolt::primitives::{Icon, WhenFocusVisible};
 use bolt::tokens::{Borders, ChromeColors, Spacing};
 use fileflux::core::places::format_bytes;
 use fileflux::core::thumbnails::Bucket;
+use fileflux::core::type_scale::TypeScale;
 use fileflux::core::zoom::{CompactZoom, GridZoom};
 use fileflux::core::{Entry, EntryKind, Location};
 use gpui::{
@@ -697,6 +698,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
     let in_recent = this.tab().state.current().lists_files_from_elsewhere();
     let columns = this.rendered_columns().max(1);
     let zoom = this.grid_zoom;
+    let type_scale = this.type_scale;
     let compact_zoom = this.compact_zoom;
     let item_count = if list_view {
         count
@@ -758,6 +760,7 @@ pub(crate) fn render(this: &Explorer, cx: &mut Context<Explorer>) -> Stateful<Di
                             outlined,
                             in_recent,
                             zoom,
+                            type_scale,
                         };
                         if compact_view {
                             render_compact_row(
@@ -846,6 +849,8 @@ struct GridData<'a> {
     in_recent: bool,
     /// The grid's icon size level.
     zoom: GridZoom,
+    /// The text sizes of names and sub-lines.
+    type_scale: TypeScale,
 }
 
 /// The message of a search with nothing to list: still looking, nothing
@@ -913,6 +918,7 @@ fn render_grid_row(
         outlined,
         in_recent,
         zoom,
+        type_scale,
     } = *data;
     let metrics = zoom.metrics();
     let colors = bolt::colors(cx);
@@ -1077,7 +1083,9 @@ fn render_grid_row(
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_size(px(13.0))
+                    // Never taller than the fixed name line the tile is
+                    // laid out for.
+                    .text_size(px(type_scale.row_px().min(NAME_LINE)))
                     .line_height(px(NAME_LINE))
                     .line_clamp(2)
                     // Without it the clamped line holds the rest of the
@@ -1102,7 +1110,7 @@ fn render_grid_row(
                     .mt(px(SUB_GAP))
                     .h(px(SUB_LINE))
                     .font_family(bolt::fonts::editor_family(cx))
-                    .text_size(px(11.0))
+                    .text_size(px(type_scale.mono_px().min(SUB_LINE)))
                     .line_height(px(SUB_LINE))
                     .text_color(colors.muted)
                     .child(subline),
@@ -1235,7 +1243,7 @@ fn render_compact_row(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(px(data.type_scale.row_px()))
                     .text_color(if cell_selected {
                         colors.strong
                     } else {

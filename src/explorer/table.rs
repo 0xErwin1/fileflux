@@ -35,6 +35,7 @@ use bolt::primitives::Icon;
 use bolt::tokens::ChromeColors;
 use fileflux::core::Entry;
 use fileflux::core::settings::ColumnPref;
+use fileflux::core::type_scale::TypeScale;
 use gpui::{
     App, ClickEvent, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
@@ -348,6 +349,8 @@ pub(crate) struct EntryTableDelegate {
     with_folder: bool,
     /// Size of a row's leading glyph, from the list's zoom level.
     glyph: f32,
+    /// The text sizes of cells and headers.
+    type_scale: TypeScale,
     weak: WeakEntity<Explorer>,
 }
 
@@ -371,6 +374,7 @@ impl EntryTableDelegate {
             outlined: false,
             with_folder: false,
             glyph: ListZoom::Medium.icon(),
+            type_scale: TypeScale::default(),
             weak,
         }
     }
@@ -380,6 +384,14 @@ impl EntryTableDelegate {
     pub(crate) fn set_glyph(&mut self, glyph: f32) -> bool {
         let changed = self.glyph != glyph;
         self.glyph = glyph;
+        changed
+    }
+
+    /// Sets the text sizes. `true` when they changed, so the caller
+    /// refreshes the table.
+    pub(crate) fn set_type_scale(&mut self, type_scale: TypeScale) -> bool {
+        let changed = self.type_scale != type_scale;
+        self.type_scale = type_scale;
         changed
     }
 
@@ -596,7 +608,7 @@ impl TableDelegate for EntryTableDelegate {
             .size_full()
             .min_w_0()
             .gap(px(6.0))
-            .text_size(px(12.0))
+            .text_size(px(self.type_scale.caption_px()))
             .text_color(if sorted.is_some() {
                 colors.strong
             } else {
@@ -666,7 +678,11 @@ impl TableDelegate for EntryTableDelegate {
             .flex_1()
             .truncate()
             .when(spec.align == CellAlign::Right, |text| text.text_right())
-            .text_size(px(if spec.muted { 12.0 } else { 13.0 }))
+            .text_size(px(if spec.muted {
+                self.type_scale.caption_px()
+            } else {
+                self.type_scale.row_px()
+            }))
             .text_color(if spec.muted {
                 colors.muted
             } else {
@@ -721,7 +737,7 @@ impl TableDelegate for EntryTableDelegate {
                             .max_w(px(260.0))
                             .pl(px(10.0))
                             .truncate()
-                            .text_size(px(12.0))
+                            .text_size(px(self.type_scale.caption_px()))
                             .text_color(colors.muted)
                             .child(folder)
                     }))
@@ -877,7 +893,8 @@ pub(crate) fn render_list(
                 .as_ref()
                 .map(super::actions::Renaming::view),
         );
-        let glyph_changed = delegate.set_glyph(explorer.list_zoom.icon());
+        let glyph_changed = delegate.set_glyph(explorer.list_zoom.icon())
+            | delegate.set_type_scale(explorer.type_scale);
         let columns_changed = delegate.set_columns(columns);
         let widths_changed = delegate.widths() != desired.as_slice();
         if widths_changed {
@@ -1014,6 +1031,24 @@ mod tests {
     /// classification: real directories draw the folder glyph, broken
     /// symlinks the broken-link glyph, resolvable symlinks the symlink
     /// glyph, and files the extension-derived file glyph.
+    /// A new type scale re-renders the table once; the same scale again
+    /// does not.
+    #[test]
+    fn a_new_type_scale_refreshes_the_list_only_when_it_changes() {
+        let mut source = EntryTableDelegate::new(
+            WeakEntity::<Explorer>::new_invalid(),
+            Arc::new(Vec::new()),
+            Arc::new(Vec::new()),
+        );
+        assert!(!source.set_type_scale(TypeScale::default()), "the default");
+        let bigger = TypeScale {
+            global_percent: 110,
+            ..TypeScale::default()
+        };
+        assert!(source.set_type_scale(bigger));
+        assert!(!source.set_type_scale(bigger));
+    }
+
     #[test]
     fn entries_draw_distinct_leading_glyphs() {
         let mut broken = entry("gone", EntryKind::Symlink);

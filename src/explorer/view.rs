@@ -34,8 +34,10 @@ use fileflux::core::search_match::{Matcher, QueryOptions};
 use fileflux::core::settings::{
     self, ColumnPref, Preferences, SETTINGS_VERSION, Session, Settings,
 };
+use fileflux::core::sidebar_sections::CollapsedSections;
 use fileflux::core::terminal::{self, Terminal, TerminalEnv};
 use fileflux::core::thumbnails::{Outcome, Skip};
+use fileflux::core::type_scale::TypeScale;
 use fileflux::core::usage_chart;
 use fileflux::core::watch::{
     Debounce, FolderEvent, WatchHandle, WatchHub, nearest_existing_ancestor, stop_notice,
@@ -924,6 +926,10 @@ pub(crate) struct Explorer {
     /// The docked sidebar's width in CSS pixels: the saved preference (the
     /// reference design's 290 by default).
     pub(crate) sidebar_width: f32,
+    /// The sidebar sections folded from their headers (saved in settings).
+    pub(crate) collapsed_sections: CollapsedSections,
+    /// The text sizes Fileflux sets itself (saved in settings).
+    pub(crate) type_scale: TypeScale,
     /// The details panel's width in CSS pixels: the saved preference.
     pub(crate) details_width: f32,
     /// The panel handle being dragged, if any.
@@ -1239,6 +1245,8 @@ impl Explorer {
             sidebar_open: !preferences.sidebar_collapsed,
             sidebar_overlay_open: false,
             sidebar_width: preferences.sidebar_width as f32,
+            collapsed_sections: preferences.collapsed_sections.clone(),
+            type_scale: preferences.type_scale,
             details_width: preferences.details_width as f32,
             panel_drag: None,
             split_ratio: panes::ratio_of(preferences.split_permille),
@@ -1397,6 +1405,8 @@ impl Explorer {
                 list_zoom: self.list_zoom,
                 compact_zoom: self.compact_zoom,
                 sidebar_collapsed: !self.sidebar_open,
+                collapsed_sections: self.collapsed_sections.clone(),
+                type_scale: self.type_scale,
                 details_open: self.inspector_open,
                 window_width: f32::from(size.width).round() as u32,
                 window_height: f32::from(size.height).round() as u32,
@@ -4783,7 +4793,7 @@ impl Explorer {
                 .flex_none()
                 .px(Spacing::XL)
                 .pt(Spacing::SM)
-                .text_size(px(12.0))
+                .text_size(px(self.type_scale.caption_px()))
                 .text_color(colors.muted)
                 .child(text),
         )
@@ -4935,7 +4945,7 @@ impl Explorer {
                 .id("explorer-chips-clear")
                 .flex_none()
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(px(self.type_scale.caption_px()))
                 .text_color(colors.muted)
                 .hover(|this| this.text_color(colors.foreground))
                 .child("Clear all")
@@ -4957,7 +4967,7 @@ impl Explorer {
                     .tone(tint)
                     .wash(true)
                     .build(cx)
-                    .text_size(px(12.0))
+                    .text_size(px(self.type_scale.caption_px()))
                     .tooltip(move |window, cx| {
                         Tooltip::new(format!("Remove the {} filter", chip.label()))
                             .build(window, cx)
@@ -5151,7 +5161,7 @@ impl Explorer {
             .items_center()
             .gap(Spacing::LG)
             .px(Spacing::LG)
-            .text_size(px(12.0))
+            .text_size(px(self.type_scale.caption_px()))
             .text_color(colors.muted)
             .child(
                 div()
