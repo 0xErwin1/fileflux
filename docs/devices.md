@@ -10,7 +10,7 @@ Mount, unmount and eject drives from the sidebar, and browse phones and network 
 
 ## What is listed
 
-The **Devices** section shows mounted volumes (one entry per device, with a usage meter; the root filesystem reads "System") and, under them, filesystems that are not mounted yet: muted, with "Not mounted" under the name. Unmounted filesystems come from `lsblk -J` on removable, USB and hot-plug disks and on non-system disks.
+The **Devices** section shows mounted volumes (one entry per device, with a usage meter; the root filesystem reads "System") and, under them, a collapsible **Unmounted N** row that holds the filesystems that are not mounted yet (muted, with "Not mounted" under the name; folded by default, and the choice is remembered). Unmounted filesystems come from `lsblk -J` on removable, USB and hot-plug disks and on non-system disks.
 
 Left out: swap, RAID/LVM members, loop and zram devices, empty card readers and empty optical drives, and partitions that hold a system mount (`/`, `/boot`, `/efi`, `/usr`, `/var`, `/nix`, `/etc`, `/home`, `/opt`, `/swap`, `/root`) or active swap, together with the encrypted container above them.
 
@@ -72,7 +72,7 @@ A busy or unauthorized device shows a toast with the reason `udisksctl` gave ("C
 
 ## Phones and gvfs mounts
 
-Everything in `$XDG_RUNTIME_DIR/gvfs/` (where gvfs mounts phones, shares and remote machines) is listed in the Devices section, below the disks, with a friendly name parsed from the mount name:
+Everything in `$XDG_RUNTIME_DIR/gvfs/` (where gvfs mounts phones, shares and remote machines) is listed in the Devices section, below the disks, with a friendly name parsed from the mount name. The one exception is the mount of a server saved in the Network section: it is shown only on that server's card (a connected dot and an unmount button), not in Devices; see [Network](user-guide.md#network).
 
 | Mount name | Shown as | Icon |
 |---|---|---|
