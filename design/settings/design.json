@@ -1,0 +1,21 @@
+{
+  "title": "Settings: Appearance with live text-size preview",
+  "brief": "Fileflux's first Settings screen. v1 has one section, Appearance, with the app-wide text scale: a Global scale slider (85-130 %) and one slider per role (Rows 14, Section headers 12, Secondary text 13, Data/mono 12.5; Bolt's originals 13 / 11 / 12 / 12), each with its px value and a reset, a Reset to defaults button and a secondary Use Bolt's original sizes link. Moving a slider restyles the real window (sidebar from sidebar-refresh/01, file list, status bar) immediately, no thumbnail. Opened from a gear button next to the sidebar hamburger and with Ctrl+,; changes apply live and save automatically; Esc or Close keeps them, Reset undoes them. Sliders are keyboard operable (arrows, PageUp/PageDown, Home/End), with a visible focus ring; motion respects prefers-reduced-motion. Append ?g=115&row=16&head=13&cap=14&mono=13.5 to start at a scale, or ?closed=1 to start with Settings closed.",
+  "feature": "odd/tasks/connect-server-form.md",
+  "artboards": [
+    {
+      "file": "01-docked-panel-live-window.html",
+      "title": "Docked panel, live window beside it",
+      "tradeoff": "Most of the window stays visible and undimmed, so each slider visibly restyles the real sidebar, file list and status bar as you drag; closest to the floating panel the user liked. The panel is a compact 430 px column with a one-icon section rail, so it has little room for long descriptions or many future sections, and it is non-modal (focus and clicks can leave it)",
+      "width": 1398,
+      "height": 1000
+    },
+    {
+      "file": "02-centred-modal-preview-strip.html",
+      "title": "Centred modal, section list and preview strip",
+      "tradeoff": "A familiar Bolt modal with a labelled section list that scales to many future sections and has room for hints, defaults and the Bolt values; it covers the middle of the window and dims the rest, so the effect is shown in a live preview strip inside it (the window behind still restyles), a second place to look, and the modal traps focus",
+      "width": 1398,
+      "height": 1000
+    }
+  ]
+}

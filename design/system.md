@@ -813,6 +813,42 @@ Connect (primary). The two-pane artboard adds a Sidebar-style list of recent ser
 (ListRow); the address-first artboard adds a row of **recent chips**, 24 px high
 secondary buttons with a mono 12 address.
 
+### Settings screen (proposed) — `design/settings/01-docked-panel-live-window.html`, `design/settings/02-centred-modal-preview-strip.html`
+
+Proposed, pending the user's choice between the two artboards (01 docked panel, 02 centred
+modal); not implemented. Composed from documented components, with no value of its own.
+It edits the app-wide Fileflux type scale (Global scale 85–130 %, then Rows, Section
+headers, Secondary text, Data / mono) and restyles the real window live behind or beside it.
+
+- **Entry:** a gear **icon button** (30×30 ghost, 16 px icon, `Settings`, Ctrl+,) in the
+  Sidebar header, right of the hamburger. While Settings is open it takes the selected
+  wash (`--selected-item`, `--strong` icon); keyboard focus stays the 1.5 px `--tint` ring.
+- **Container:** artboard 01 is a non-modal `--panel` card, 1 px `--line-2`, cut 12, 430 px
+  wide, docked right with a 48 px one-icon section rail. Artboard 02 is the Modal
+  (900 × 704, cut 18, header 46, footer with 12/18 padding) over the Scrim, with a 196 px
+  **section list** at the left. A section item is a nav row: `--selected-item` wash and a
+  2 px `--tint` edge when current.
+- **No fake sections:** v1 lists only Appearance. The list shows no disabled or invented
+  entries; artboard 02 only notes that more sections will appear as they are added.
+- **Fixed-size chrome:** the Settings surface uses fixed px (13/18 labels, 12/16 captions,
+  mono 12.5 values) and never follows the scale being edited, so it does not move under the
+  pointer while a slider is dragged. The window behind and the preview strip do rescale.
+- **Slider (custom, Bolt has no slider):** a row of label (13/600 `--strong`), effective
+  size when the global scale is not 100 % (mono 12 `--muted`), value (mono 12.5 `--strong`)
+  and a 24×24 reset icon button hidden at the default. Under it, a 4 px **track** in
+  `--line-2`, a **filled part** in `--tint` up to the value, and a square 14 px **thumb** in
+  `--strong`; focus is a 1.5 px `--tint` outline offset 3 px. Beneath, a 12/400 `--muted`
+  hint left and the default and Bolt value in mono 12 right. Arrows, PageUp/PageDown, Home
+  and End operate it.
+- **Actions:** Reset to defaults is a secondary button; "Use Bolt's original sizes" is a
+  ghost text button, underlined, deliberately lower in emphasis. The footer has a
+  **save status** (12/400 `--muted`, `--success` check, "Saved automatically") and the one
+  primary button, Close. There is no Cancel: changes apply live and are saved on their own,
+  Esc or Close keeps them, and the reset buttons undo them.
+- **Live preview (artboard 02):** a 176 px strip with a Sidebar excerpt, two Table rows and
+  a Status bar, `--background` with a 1 px `--line`, following the same type scale.
+- Motion respects `prefers-reduced-motion`; text never renders below 10 px.
+
 ### Menu (app usage) — `src/explorer/menu_tree.rs`
 
 Bolt's menu: `--raised`, cut 12, 1 px `--line-2`, 8 px vertical padding, 6 px row inset,
@@ -868,6 +904,7 @@ Every `data-component` value used by `design/refined-usage/01-08` and
 | `breadcrumb` | Explorer toolbar (app pattern): breadcrumb bar |
 | `breadcrumb-separator` | Explorer toolbar (app pattern): breadcrumb chevron |
 | `button-danger` | Button (component): danger variant |
+| `button-ghost` | Button (component): ghost variant |
 | `button-primary` | Button (component): primary variant |
 | `button-secondary` | Button (component): secondary variant |
 | `chart-legend` | Ranked list and Rings chart (app pattern): legend |
@@ -928,11 +965,20 @@ Every `data-component` value used by `design/refined-usage/01-08` and
 | `segment` | SegmentedControl (component): one segment |
 | `segmented-control` | SegmentedControl (component) |
 | `select-trigger` | Select trigger (component) |
+| `settings-live-preview` | Settings screen (proposed): live preview strip |
+| `settings-note` | Settings screen (proposed): how changes are kept and undone |
+| `settings-panel` | Settings screen (proposed): docked non-modal panel |
+| `settings-save-status` | Settings screen (proposed): save status in the footer |
+| `settings-section-item` | Settings screen (proposed): section list item |
+| `settings-section-list` | Settings screen (proposed): section list or rail |
+| `settings-slider` | Settings screen (proposed): one text-size slider |
+| `settings-slider-reset` | Settings screen (proposed): per-slider reset icon button |
 | `server-card` | Sidebar (app pattern): saved server as a card |
 | `server-row` | Sidebar alternative `02` (not adopted): saved server as a flat nav row |
 | `server-status-dot` | Sidebar (app pattern): connected / not connected dot |
 | `share-bar` | Ranked list and Rings chart (app pattern): share bar |
 | `sidebar` | Sidebar (app pattern) |
+| `sidebar-header` | Sidebar (app pattern): header row with the hamburger and the Settings gear |
 | `sidebar-section` | Sidebar (app pattern): collapsible section |
 | `sidebar-section-add` | Sidebar (app pattern): the + button of the Network header |
 | `sidebar-section-header` | Sidebar (app pattern): uppercase section header button with chevron |
