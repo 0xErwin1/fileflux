@@ -1,0 +1,21 @@
+{
+  "title": "Sidebar refresh: collapsible sections, server cards, type scale",
+  "brief": "Redesigned 290 px Fileflux sidebar following the reference: uppercase section headers with a right chevron and a + on Network, favorites with folder icons, saved servers with a WebDAV subtitle and connected or disconnected dot (a gvfs mount of a saved server shows only as its Network row), devices with name and percent on one line, a bar and N free, and unmounted devices folded away. Every section and the Unmounted group collapse by click and by Enter/Space. A floating control panel tunes the sidebar type scale (row, section header, caption, mono, plus a global scale) with live px and the delta against today's Bolt sizes, and copies the chosen values as a prompt. Append ?open=unmounted or ?collapsed=places,favorites to an artboard URL to start in a given state.",
+  "feature": "odd/tasks/connect-server-form.md",
+  "artboards": [
+    {
+      "file": "01-cards-and-device-group.html",
+      "title": "Server cards, Unmounted inside Devices",
+      "tradeoff": "Closest to the reference: saved servers are cards, so name, protocol and state read at a glance and the card holds the unmount action; cards cost ~10 px more height per server and add a second row style to the sidebar. Unmounted stays a nested collapsible row under Devices, keeping all disk entries in one section but making the fold a second level of disclosure",
+      "width": 1398,
+      "height": 1000
+    },
+    {
+      "file": "02-flat-rows-unmounted-section.html",
+      "title": "Flat server rows, Unmounted as its own section",
+      "tradeoff": "Servers are single-line nav rows with the protocol on the right, so many servers stay compact and reuse the nav row; the protocol caption is smaller and state is only the dot. Unmounted becomes a top-level section that is collapsed by default, with one disclosure level, at the cost of one more header and separating unmounted disks from the Devices they belong to",
+      "width": 1398,
+      "height": 1000
+    }
+  ]
+}
