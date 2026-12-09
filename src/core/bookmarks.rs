@@ -324,7 +324,7 @@ impl BookmarkFile {
     /// Replaces the first line of the network bookmark `old` with `new` and
     /// `label`, in place: its position and line ending stay. Appends `new`
     /// when `old` is not there; when another line is `new` already the old
-    /// line is dropped instead. Whether anything changed.
+    /// line is dropped and that line gets `label` (kept when `label` is none). Whether anything changed.
     fn replace_network(&mut self, old: &ServerUri, new: &ServerUri, label: Option<&str>) -> bool {
         let label = clean_label(label);
         let Some(index) = self.network_line(old) else {
@@ -338,7 +338,12 @@ impl BookmarkFile {
                     .is_some_and(|known| known.uri.same_as(new))
         });
         if taken && !old.same_as(new) {
+            // The two lines become the one that was saved: the Name typed in
+            // the edit is its label, and an empty one keeps what it had.
             self.lines.remove(index);
+            if label.is_some() {
+                self.relabel_network(new, label);
+            }
             return true;
         }
         let Some(line) = self.lines.get_mut(index) else {

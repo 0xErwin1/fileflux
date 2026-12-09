@@ -1221,9 +1221,20 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MountOutcome {
     Mounted,
+    /// gio said the location is mounted already: a mount this attempt did not
+    /// make.
+    AlreadyMounted,
     /// gio failed; its message with every answered password redacted.
     Failed(String),
     Cancelled,
+}
+
+impl MountOutcome {
+    /// Whether the server is mounted now, by this attempt or before it.
+    #[must_use]
+    pub fn is_mounted(&self) -> bool {
+        matches!(self, Self::Mounted | Self::AlreadyMounted)
+    }
 }
 
 /// What the worker reports.
@@ -1504,8 +1515,11 @@ impl Worker {
     fn finish(&mut self, status: std::process::ExitStatus) -> MountOutcome {
         self.stdin = None;
         let message = self.message();
-        if status.success() || message.to_lowercase().contains("already mounted") {
+        if status.success() {
             return MountOutcome::Mounted;
+        }
+        if message.to_lowercase().contains("already mounted") {
+            return MountOutcome::AlreadyMounted;
         }
         if !message.is_empty() {
             return MountOutcome::Failed(message);

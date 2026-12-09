@@ -882,7 +882,7 @@ fn editing_into_a_server_that_is_saved_already_merges_the_two_lines() {
     );
     assert_eq!(
         std::fs::read(&file).expect("reads"),
-        b"sftp://b@h/ B\nftp://z/\n"
+        b"sftp://b@h/ X\nftp://z/\n"
     );
 }
 
@@ -903,4 +903,90 @@ fn an_unterminated_last_line_stays_unterminated_when_replaced() {
         std::fs::read(&file).expect("reads"),
         b"file:///a A\nsftp://a@h/x A"
     );
+}
+
+#[test]
+fn editing_into_a_saved_server_keeps_the_typed_name() {
+    let scratch = Scratch::new("replace-network-typed-name");
+    let file = scratch.write(b"sftp://a@h/ A\nsftp://b@h/ B\nftp://z/\n");
+    assert!(
+        replace_network(
+            &file,
+            &server("sftp://a@h/"),
+            &server("sftp://b@h/"),
+            Some("Mine")
+        )
+        .expect("merged")
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"sftp://b@h/ Mine\nftp://z/\n"
+    );
+}
+
+#[test]
+fn editing_into_a_saved_server_with_no_name_keeps_its_label() {
+    let scratch = Scratch::new("replace-network-keep-label");
+    let file = scratch.write(b"sftp://a@h/ A\nsftp://b@h/ B\n");
+    assert!(
+        replace_network(&file, &server("sftp://a@h/"), &server("sftp://b@h/"), None)
+            .expect("merged")
+    );
+    assert_eq!(std::fs::read(&file).expect("reads"), b"sftp://b@h/ B\n");
+}
+
+#[test]
+fn a_replace_in_a_read_only_directory_fails_and_leaves_the_file_alone() {
+    let scratch = Scratch::new("replace-network-readonly");
+    let file = scratch.write(b"sftp://a@h/ A\n");
+    let dir = file.parent().expect("has a parent").to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let result = replace_network(&file, &server("sftp://a@h/"), &server("sftp://b@h/"), None);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod back");
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        return; // running as root: permissions do not apply
+    }
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&file).expect("reads"), b"sftp://a@h/ A\n");
+}
+
+#[test]
+fn a_rename_keeps_mixed_endings_and_lines_that_are_not_utf8() {
+    let scratch = Scratch::new("rename-network-mixed");
+    let before: &[u8] = b"file:///a A\r\nsftp://bob@h/srv Old\n\xff\xfe raw\nftp://z/ Z\r\n";
+    let file = scratch.write(before);
+    assert!(rename_network(&file, &server("sftp://bob@h/srv"), "New").expect("renamed"));
+    assert_eq!(
+        std::fs::read(&file).expect("reads"),
+        b"file:///a A\r\nsftp://bob@h/srv New\n\xff\xfe raw\nftp://z/ Z\r\n"
+    );
+}
+
+#[test]
+fn renaming_in_a_missing_file_writes_nothing() {
+    let scratch = Scratch::new("rename-network-missing");
+    let file = scratch.file();
+    assert!(!rename_network(&file, &server("sftp://bob@h/srv"), "X").expect("no file"));
+    assert!(!file.exists());
+}
+
+#[test]
+fn del_and_c1_controls_in_a_label_drop_it() {
+    for label in ["a\u{7f}b", "a\u{85}b", "a\u{9b}b"] {
+        let scratch = Scratch::new("label-controls");
+        let file = scratch.write(b"sftp://bob@h/srv Old\n");
+        assert!(rename_network(&file, &server("sftp://bob@h/srv"), label).expect("cleared"));
+        assert_eq!(
+            std::fs::read(&file).expect("reads"),
+            b"sftp://bob@h/srv\n",
+            "{label:?}"
+        );
+        let file = scratch.write(b"");
+        assert!(add_network(&file, &server("ftp://h/"), Some(label)).expect("added"));
+        assert_eq!(
+            std::fs::read(&file).expect("reads"),
+            b"ftp://h/\n",
+            "{label:?}"
+        );
+    }
 }

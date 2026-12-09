@@ -707,11 +707,15 @@ fn a_mount_without_prompts_succeeds_and_runs_with_a_plain_locale() {
 }
 
 #[test]
-fn already_mounted_counts_as_mounted() {
+fn already_mounted_is_a_mount_gio_did_not_make() {
     let scratch = Scratch::new("already");
     let gio = scratch.gio("echo 'gio: sftp://h/: Location is already mounted' >&2\nexit 2");
     let session = start(&gio, &uri("sftp://h/"));
-    assert_eq!(done(&session), MountOutcome::Mounted);
+    let outcome = done(&session);
+    assert_eq!(outcome, MountOutcome::AlreadyMounted);
+    assert!(outcome.is_mounted());
+    assert!(MountOutcome::Mounted.is_mounted());
+    assert!(!MountOutcome::Cancelled.is_mounted());
 }
 
 #[test]
@@ -1724,4 +1728,12 @@ fn a_failed_connect_prefers_what_gio_received_and_never_a_passphrase_or_another_
     let mut other = PasswordPolicy::new(Some(secret("typed")), None);
     other.typed_answer(&user_prompt(), &secret("ann"));
     assert!(other.unverified_for(&target).is_none(), "ann's, not bob's");
+}
+
+#[test]
+fn a_name_with_uri_metacharacters_never_reaches_the_address() {
+    let mut f = form(Protocol::Sftp, "h");
+    f.name = "a b#c?d@e/f:g%".to_owned();
+    assert_eq!(built(&f), "sftp://h/");
+    assert_eq!(f.bookmark_label().as_deref(), Some("a b#c?d@e/f:g%"));
 }

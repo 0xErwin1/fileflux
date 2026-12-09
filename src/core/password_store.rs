@@ -248,6 +248,9 @@ pub struct EditInput<'a> {
     pub others: &'a [ServerUri],
     /// Remember password is ticked.
     pub remember: bool,
+    /// The person ticked or unticked it themselves; an untouched, unticked
+    /// box (the keyring read failed or has not answered) forgets nothing.
+    pub touched: bool,
     /// The password field holds a password.
     pub typed: bool,
     /// What the field holds is not what the keyring had when the edit opened.
@@ -260,6 +263,14 @@ pub struct EditInput<'a> {
 /// edit that changes neither the account nor the password touches nothing.
 #[must_use]
 pub fn edit_plan(input: &EditInput<'_>) -> EditPlan {
+    // A box nobody touched that is not ticked says nothing about the saved
+    // password (the keyring read failed or has not answered): leave it be.
+    if !input.remember && !input.touched {
+        return EditPlan {
+            password: PasswordOp::Keep,
+            delete_old: false,
+        };
+    }
     let old_key = server_secret_key(input.old);
     let key_changed = old_key != server_secret_key(input.new);
     let shared = input
@@ -1204,6 +1215,7 @@ mod tests {
             new,
             others,
             remember,
+            touched: true,
             typed: typed.is_some(),
             typed_changed: typed == Some(true),
         }
@@ -1308,6 +1320,87 @@ mod tests {
         let shared = [su("sftp://bob@h/z")];
         let kept = edit_plan(&edit(&old, &su("sftp://ann@h/a"), &shared, false, None));
         assert!(!kept.delete_old);
+    }
+
+    fn untouched<'a>(old: &'a ServerUri, new: &'a ServerUri) -> EditInput<'a> {
+        EditInput {
+            old,
+            new,
+            others: &[],
+            remember: false,
+            touched: false,
+            typed: false,
+            typed_changed: false,
+        }
+    }
+
+    #[test]
+    fn an_untouched_unticked_box_forgets_and_moves_nothing() {
+        let old = su("sftp://bob@h/a");
+        for new in ["sftp://bob@h/b", "sftp://ann@h/a"] {
+            let new = su(new);
+            let input = untouched(&old, &new);
+            let plan = edit_plan(&input);
+            assert_eq!(
+                plan,
+                EditPlan {
+                    password: PasswordOp::Keep,
+                    delete_old: false
+                }
+            );
+            let store = FakeSecretStore::new();
+            remember_password(&store, &old, &password("pw")).expect("saved");
+            apply_edit(&store, &input, &plan, None).expect("nothing to do");
+            assert!(
+                matches!(stored_password(&store, &old), Ok(Some(_))),
+                "{new}"
+            );
+            assert_eq!(store.len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_edit_of_a_passwordless_server_deletes_nothing() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://bob@h/b"));
+        let plan = edit_plan(&untouched(&old, &new));
+        assert_eq!(plan.password, PasswordOp::Keep);
+        assert!(!plan.delete_old);
+    }
+
+    #[test]
+    fn an_explicit_untick_still_forgets() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://bob@h/b"));
+        let input = EditInput {
+            touched: true,
+            ..untouched(&old, &new)
+        };
+        assert_eq!(edit_plan(&input).password, PasswordOp::Forget);
+    }
+
+    #[test]
+    fn a_failed_read_during_a_move_changes_nothing() {
+        let (old, new) = (su("sftp://bob@h/a"), su("sftp://ann@h/a"));
+        let store = FakeSecretStore::new();
+        remember_password(&store, &old, &password("pw")).expect("saved");
+        store.set_fail_get(true);
+        let input = edit(&old, &new, &[], true, None);
+        let plan = edit_plan(&input);
+        assert_eq!(
+            apply_edit(&store, &input, &plan, None),
+            Err((Action::Save, SecretError::Locked(Access::Read)))
+        );
+        store.set_fail_get(false);
+        assert!(
+            matches!(stored_password(&store, &old), Ok(Some(_))),
+            "old entry kept"
+        );
+        assert!(matches!(stored_password(&store, &new), Ok(None)));
+    }
+
+    #[test]
+    fn a_noop_store_forgets_without_an_error() {
+        let old = su("sftp://bob@h/a");
+        assert_eq!(forget_password(&NoopSecretStore, &old), Ok(()));
     }
 
     #[test]

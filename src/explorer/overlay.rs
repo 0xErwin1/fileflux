@@ -203,7 +203,7 @@ fn render_dialog(this: &Explorer, cx: &mut Context<Explorer>) -> Vec<AnyElement>
         _ => None,
     };
     // A connect or a test running: the form's buttons wait for it.
-    let working = connect.is_some() && this.network.connecting().is_some();
+    let working = connect.is_some() && this.network.busy();
     let editing = connect.is_some_and(|state| state.editing.is_some());
     let prompt = match &dialog.action {
         DialogAction::MountPrompt(state) => Some(state),
