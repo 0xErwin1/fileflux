@@ -100,6 +100,8 @@ Non-UTF-8 file names keep their exact bytes for navigation; lossy text appears o
 
 Every tab's folder, including background tabs, is watched. Changes made elsewhere (creates, deletes, moves, edits) appear within about a second, keeping the selection of entries that still exist, the filter and the scroll position. If a tab's folder is deleted, that tab falls back to its nearest existing parent with a notice. The Trash is not watched; it is re-read when its tab is shown.
 
+Fileflux's own operations do not wait for that re-read: what an operation created or renamed is in the listing the moment the operation reports success, so the new row and its inline rename are there before the scan that confirms it. The scan reconciles the row instead of replacing it; a row no scan ever lists is dropped rather than kept as a file that is not there.
+
 ## Views
 
 A segmented toggle in the toolbar switches between three presentations. The toggle keeps the folder, search and selection.

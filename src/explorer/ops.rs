@@ -40,13 +40,13 @@ use fileflux::core::trash::{
 };
 use fileflux::core::watch::nearest_existing_ancestor;
 use fileflux::core::zoom::ZoomCommand;
-use fileflux::core::{Entry, Location};
+use fileflux::core::{Entry, EntryKind, Location};
 use gpui::Entity;
 
 use super::arrange::{ArrangeCommand, Arrangement};
 use super::arrange_menu;
 use super::progress::Sink;
-use super::state::FavoriteSlot;
+use super::state::{FavoriteSlot, Settled};
 
 #[path = "paste.rs"]
 pub(crate) mod paste;
@@ -333,6 +333,10 @@ pub(crate) struct Report {
     pub(crate) select: Vec<PathBuf>,
     /// Start the inline rename on the selected entry (New folder/file).
     pub(crate) begin_rename: bool,
+    /// What the operation changed in the listing it was started from: the
+    /// explorer applies it at once, before the scan that confirms it, so a
+    /// create is renameable and a rename shows its new name right away.
+    pub(crate) settled: Settled,
     /// Paths that could not go to the Trash: ask before deleting them.
     pub(crate) needs_permanent: Vec<PathBuf>,
     /// Per-item failures, for the toast's "Details".
@@ -556,9 +560,25 @@ fn create(dir: &Path, kind: NewKind) -> Report {
                     identity,
                 });
                 return Report {
-                    select: vec![path],
+                    select: vec![path.clone()],
                     begin_rename: true,
                     undo,
+                    settled: Settled {
+                        added: vec![Entry {
+                            name,
+                            path,
+                            kind: match kind {
+                                NewKind::Folder => EntryKind::Directory,
+                                NewKind::File => EntryKind::File,
+                            },
+                            is_symlink: false,
+                            size: None,
+                            modified: None,
+                            origin: None,
+                            unix: None,
+                        }],
+                        moved: Vec::new(),
+                    },
                     ..Report::default()
                 };
             }
@@ -596,7 +616,11 @@ fn rename(path: &Path, new_name: &OsStr) -> Report {
                     quote(new_name)
                 ),
             }),
-            select: vec![new],
+            select: vec![new.clone()],
+            settled: Settled {
+                added: Vec::new(),
+                moved: vec![(path.to_path_buf(), new)],
+            },
             ..Report::default()
         },
         Err(error) if error.is_already_exists() => {

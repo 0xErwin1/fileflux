@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bolt::composites::{BackAction, ChildAction, HOVER_OPEN_DELAY, HoverIntent, MenuNav};
@@ -47,7 +48,7 @@ use super::ops::{
 use super::ops::{SidebarTarget, menu_title, recent_menu_rows, sidebar_menu_rows, with_admin_row};
 use super::progress::{Sink, Unit};
 use super::sidebar::DevicePartition;
-use super::state::{FavoriteMove, Transition};
+use super::state::{FavoriteMove, Settled, Transition};
 use super::tabs::{Affected, Placement, tabs_to_refresh};
 use super::toasts::{make_room, toast_timeout};
 use super::view::{Explorer, OpContext, TabId};
@@ -358,8 +359,53 @@ impl Explorer {
         // The watcher would catch up within a moment; this makes our own
         // result show right away, and covers the Trash, which is not
         // watched.
+        self.settle_tabs(&std::mem::take(&mut report.settled), window, cx);
         self.refresh_after_operation(context, window, cx);
         cx.notify();
+    }
+
+    /// Applies what a finished operation changed to every tab showing the
+    /// folder it changed, before the scan that confirms it: the rows are
+    /// there at once, so the selection and the inline rename a create or a
+    /// rename asks for run now instead of after a directory read, and a
+    /// rename no longer loses its row while its editor is open. An
+    /// operation that settled nothing changes no tab and takes no time.
+    fn settle_tabs(&mut self, settled: &Settled, window: &mut Window, cx: &mut Context<Self>) {
+        if settled.added.is_empty() && settled.moved.is_empty() {
+            return;
+        }
+        let parents: Vec<&Path> = settled
+            .added
+            .iter()
+            .filter_map(|entry| entry.path.parent())
+            .chain(settled.moved.iter().filter_map(|(_, to)| to.parent()))
+            .collect();
+        let ids: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| match tab.state.current() {
+                Location::Directory(dir) => parents.contains(&dir.as_path()),
+                _ => false,
+            })
+            .map(|tab| tab.id)
+            .collect();
+        for id in ids {
+            let changed = self
+                .tabs
+                .by_id_mut(id)
+                .is_some_and(|tab| tab.state.settle(settled));
+            if !changed {
+                continue;
+            }
+            if let Some(tab) = self.tabs.by_id_mut(id) {
+                tab.snapshot = Arc::new(tab.state.listing().entries.clone());
+                tab.folder_label = super::util::folder_counts_label(&tab.snapshot);
+            }
+            // The pending selection and its inline rename belong to this
+            // listing now; a rename whose row moved keeps its editor.
+            self.after_listing_changed(id, window, cx);
+            self.arrange_tab(id, cx);
+        }
     }
 
     /// Re-reads every tab showing a folder the finished operation changed,

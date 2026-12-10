@@ -300,6 +300,33 @@ impl SelectionSnapshot {
     }
 }
 
+/// How many scans of a folder may pass without listing a row an operation
+/// settled before that row is dropped: a write the server never listed must
+/// not linger in the listing. One scan is not enough, because a server that
+/// lags behind its own write would make the row flicker.
+pub(crate) const SETTLED_SCANS: u8 = 3;
+
+/// What one finished operation changed in the listing it was started from.
+/// The explorer applies it at once, so the result is visible and usable
+/// before the directory scan that confirms it commits; that scan reconciles
+/// it instead of replacing it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Settled {
+    /// Entries the operation put there: a new folder or file.
+    pub(crate) added: Vec<Entry>,
+    /// Rows that moved, `(from, to)`: a rename keeps the metadata the
+    /// listing already had for the row.
+    pub(crate) moved: Vec<(PathBuf, PathBuf)>,
+}
+
+/// A row an operation settled that no scan has listed yet, and how many
+/// scans of its folder have passed without listing it.
+#[derive(Clone, Debug)]
+struct Provisional {
+    entry: Entry,
+    scans: u8,
+}
+
 /// Selection, view, query and history for one tab, plus the
 /// scan-in-progress guard. All locations and entry paths are kept raw; only
 /// display strings are lossy.
@@ -361,6 +388,10 @@ pub(crate) struct ExplorerState {
     path_error: Option<PathArgument>,
     /// A non-error status note, such as the honest read-only open answer.
     notice: Option<String>,
+    /// The rows operations settled ahead of the scan that confirms them.
+    /// They live in `listing` too, so selection, sorting and the open action
+    /// find them; this is only what still awaits its scan.
+    provisional: Vec<Provisional>,
 }
 
 impl ExplorerState {
@@ -390,6 +421,7 @@ impl ExplorerState {
             load_error: None,
             path_error: None,
             notice: None,
+            provisional: Vec::new(),
         }
     }
 
@@ -718,6 +750,7 @@ impl ExplorerState {
             self.search = SearchStatus::default();
         }
         self.listing = listing;
+        self.reconcile_settled(scan.location.clone());
         self.listing_epoch += 1;
         let index = index.filter(|index| index.len() == self.listing.entries.len());
         // A folder with a `.hidden` file needs its names in the index; the
@@ -762,9 +795,133 @@ impl ExplorerState {
         if scan.generation != self.generation {
             return false;
         }
+        // The scan confirmed nothing, so the rows an operation settled have
+        // lost their only evidence: drop them rather than show them as real.
+        self.discard_provisional();
         self.pending = None;
         self.load_error = Some(error);
         true
+    }
+
+    // --- operations settling ahead of the scan --------------------------------
+
+    /// Applies what a finished operation changed to the listing now, before
+    /// the scan that confirms it: the result is visible, selectable and
+    /// renameable at once instead of after a directory read that over a
+    /// network mount takes seconds. Says whether the listing changed, so the
+    /// caller can re-point its views.
+    pub(crate) fn settle(&mut self, settled: &Settled) -> bool {
+        let mut changed = false;
+        for (from, to) in &settled.moved {
+            changed |= self.settle_moved(from, to);
+        }
+        for entry in settled.added.iter().cloned() {
+            changed |= self.settle_entry(entry);
+        }
+        if changed {
+            self.listing_epoch += 1;
+        }
+        changed
+    }
+
+    /// Puts a row an operation produced in the listing, unless a scan got
+    /// there first and already lists it as a real one.
+    fn settle_entry(&mut self, entry: Entry) -> bool {
+        if self
+            .listing
+            .entries
+            .iter()
+            .any(|listed| listed.path == entry.path)
+        {
+            return false;
+        }
+        self.provisional.push(Provisional {
+            entry: entry.clone(),
+            scans: 0,
+        });
+        self.listing.entries.push(entry);
+        true
+    }
+
+    /// Moves a row in place, keeping the metadata the listing already had
+    /// for it: a rename does not change size, date or owner.
+    fn settle_moved(&mut self, from: &Path, to: &Path) -> bool {
+        let Some(name) = to.file_name() else {
+            return false;
+        };
+        if self.listing.entries.iter().any(|entry| entry.path == to) {
+            return false;
+        }
+        let Some(position) = self
+            .listing
+            .entries
+            .iter()
+            .position(|entry| entry.path == from)
+        else {
+            return false;
+        };
+        let mut entry = self.listing.entries.remove(position);
+        entry.path = to.to_path_buf();
+        entry.name = name.to_owned();
+        self.listing.entries.push(entry);
+        // A row that was still provisional stays so under its new name.
+        if let Some(provisional) = self
+            .provisional
+            .iter_mut()
+            .find(|provisional| provisional.entry.path == from)
+        {
+            provisional.entry.path = to.to_path_buf();
+            provisional.entry.name = name.to_owned();
+        }
+        true
+    }
+
+    /// Folds the settled rows into a listing a scan just committed: a path
+    /// the scan lists is a real row now, one it still does not list stays
+    /// provisional for a bounded number of scans of its folder, and a row of
+    /// another folder is dropped here, where that folder's own scan
+    /// reconciles it instead.
+    fn reconcile_settled(&mut self, location: Location) {
+        let Location::Directory(current) = location else {
+            // Only a folder listing has rows an operation settled.
+            self.provisional.clear();
+            return;
+        };
+        let mut kept: Vec<Provisional> = Vec::new();
+        for mut provisional in std::mem::take(&mut self.provisional) {
+            if provisional.entry.path.parent() != Some(current.as_path()) {
+                continue;
+            }
+            if self
+                .listing
+                .entries
+                .iter()
+                .any(|listed| listed.path == provisional.entry.path)
+            {
+                continue;
+            }
+            provisional.scans += 1;
+            if provisional.scans >= SETTLED_SCANS {
+                continue;
+            }
+            self.listing.entries.push(provisional.entry.clone());
+            kept.push(provisional);
+        }
+        self.provisional = kept;
+    }
+
+    /// Drops every settled row from the listing, for a scan that could not
+    /// confirm anything.
+    fn discard_provisional(&mut self) {
+        if self.provisional.is_empty() {
+            return;
+        }
+        for provisional in std::mem::take(&mut self.provisional) {
+            self.listing
+                .entries
+                .retain(|entry| entry.path != provisional.entry.path);
+        }
+        self.listing_epoch += 1;
     }
 
     // --- recursive search -----------------------------------------------------
@@ -3262,6 +3419,179 @@ mod tests {
         let scan = visit_scan(&mut state, "/fixture/a")?;
         assert!(state.commit(scan, listing(&[("notes.txt", EntryKind::File)])));
         assert!(state.selection().is_empty());
+        Ok(())
+    }
+
+    // --- operations settling ahead of the scan -------------------------------
+
+    /// The entry `name` of the committed folder `/fixture/a`.
+    fn in_a(name: &str, kind: EntryKind) -> Entry {
+        let mut entry = entry(name, kind);
+        entry.path = PathBuf::from(format!("/fixture/a/{name}"));
+        entry
+    }
+
+    /// The listing of `/fixture/a` with exactly `names` in it.
+    fn listing_in_a(names: &[(&str, EntryKind)]) -> Listing {
+        Listing {
+            entries: names.iter().map(|(name, kind)| in_a(name, *kind)).collect(),
+            ..Listing::default()
+        }
+    }
+
+    fn added(entries: Vec<Entry>) -> Settled {
+        Settled {
+            added: entries,
+            moved: Vec::new(),
+        }
+    }
+
+    fn shows(state: &ExplorerState, name: &str) -> bool {
+        shown_names(state).iter().any(|shown| shown == name)
+    }
+
+    #[test]
+    fn an_operation_settles_its_row_before_any_scan_lists_it() -> TestResult {
+        let mut state = committed()?;
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        assert!(shows(&state, "New folder"), "{:?}", shown_names(&state));
+        assert!(shows(&state, "notes.txt"), "the listing keeps what it had");
+        assert!(
+            state
+                .visible_position_of(Path::new("/fixture/a/New folder"))
+                .is_some(),
+            "the settled row is selectable at once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scan_that_lists_the_settled_row_makes_it_real_without_doubling_it() -> TestResult {
+        let mut state = committed()?;
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        let scan = visit_scan(&mut state, "/fixture/a")?;
+        assert!(state.commit(
+            scan,
+            listing_in_a(&[
+                ("notes.txt", EntryKind::File),
+                ("New folder", EntryKind::Directory),
+            ])
+        ));
+        let names = shown_names(&state);
+        assert_eq!(
+            names.iter().filter(|name| *name == "New folder").count(),
+            1,
+            "{names:?}"
+        );
+        // Confirmed by its own scan, the row is the scan's to own: a later
+        // scan that omits it drops it at once instead of keeping it.
+        let scan = visit_scan(&mut state, "/fixture/a")?;
+        assert!(state.commit(scan, listing_in_a(&[("notes.txt", EntryKind::File)])));
+        assert!(!shows(&state, "New folder"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_settled_row_waits_for_lagging_scans_and_is_dropped_when_none_lists_it() -> TestResult {
+        let mut state = committed()?;
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        for wait in 1..SETTLED_SCANS {
+            let scan = visit_scan(&mut state, "/fixture/a")?;
+            assert!(state.commit(scan, listing_in_a(&[("notes.txt", EntryKind::File)])));
+            assert!(
+                shows(&state, "New folder"),
+                "a server that lags does not make the row flicker (scan {wait})"
+            );
+        }
+        let scan = visit_scan(&mut state, "/fixture/a")?;
+        assert!(state.commit(scan, listing_in_a(&[("notes.txt", EntryKind::File)])));
+        assert!(
+            !shows(&state, "New folder"),
+            "a write no scan ever listed stops being shown"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_scan_drops_the_settled_rows() -> TestResult {
+        let mut state = committed()?;
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        let scan = visit_scan(&mut state, "/fixture/a")?;
+        assert!(state.commit_failure(scan, "the folder could not be read".to_owned()));
+        assert!(!shows(&state, "New folder"));
+        assert!(shows(&state, "notes.txt"), "the previous listing stays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_rename_settles_in_place_keeping_the_row_metadata() -> TestResult {
+        let mut state = committed()?;
+        let mut before = in_a("notes.txt", EntryKind::File);
+        before.size = Some(4321);
+        let scan = visit_scan(&mut state, "/fixture/a")?;
+        assert!(state.commit(
+            scan,
+            Listing {
+                entries: vec![before],
+                ..Listing::default()
+            }
+        ));
+        let renamed = Settled {
+            added: Vec::new(),
+            moved: vec![(
+                PathBuf::from("/fixture/a/notes.txt"),
+                PathBuf::from("/fixture/a/renamed.txt"),
+            )],
+        };
+        assert!(state.settle(&renamed));
+        assert!(!shows(&state, "notes.txt"));
+        let moved = state
+            .listing()
+            .entries
+            .iter()
+            .find(|entry| entry.name == "renamed.txt")
+            .ok_or("the moved row")?;
+        assert_eq!(moved.size, Some(4321), "a rename keeps what the row knew");
+        Ok(())
+    }
+
+    #[test]
+    fn a_scan_of_another_folder_drops_the_row_settled_elsewhere() -> TestResult {
+        let mut state = committed()?;
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        let scan = visit_scan(&mut state, "/fixture/b")?;
+        assert!(state.commit(scan, listing(&[("other.txt", EntryKind::File)])));
+        assert_eq!(
+            shown_names(&state),
+            ["other.txt"],
+            "another folder's row never leaks into this one"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lagging_refresh_keeps_the_settled_row_and_its_selection() -> TestResult {
+        // The refresh an operation starts is live, so it keeps what the
+        // reader had selected; the row it did not list yet must survive with
+        // it, or the selection a create asked for would be dropped by the
+        // very scan that was meant to confirm it.
+        let mut state = committed()?;
+        let new_folder = PathBuf::from("/fixture/a/New folder");
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        state.select_only(&new_folder);
+        let scan = state.begin_op_refresh().ok_or("an operation refresh")?;
+        assert!(state.commit(scan, listing_in_a(&[("notes.txt", EntryKind::File)])));
+        assert!(
+            shows(&state, "New folder"),
+            "a scan behind the server keeps the row"
+        );
+        assert!(
+            state
+                .selected_entries()
+                .iter()
+                .any(|entry| entry.path == new_folder),
+            "and keeps it selected"
+        );
         Ok(())
     }
 
