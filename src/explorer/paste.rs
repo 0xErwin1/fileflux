@@ -26,6 +26,7 @@ use fileflux::core::ops::{
 use fileflux::core::places::format_bytes;
 use fileflux::core::reason::plain_reason;
 use fileflux::core::trash::{self, TrashError};
+use fileflux::core::{Entry, EntryKind};
 use gpui::{ClipboardEntry, ClipboardItem, FileOperation, Image, ImageFormat};
 use rustix::io::Errno;
 
@@ -34,6 +35,7 @@ use super::{
     UndoAction, could_not, lowercase_first, plural_items, presence, quote, quote_path, reasons_of,
     same_item,
 };
+use crate::explorer::state::Settled;
 use crate::explorer::util::format_modified;
 
 /// How often a worker waiting for an answer checks whether it was cancelled.
@@ -571,6 +573,16 @@ pub(crate) fn run_paste(job: PasteJob, sink: &Sink) -> Report {
         notice: Some(notice),
         details,
         undo,
+        // What the transfer put there is in the listing before the scan that
+        // confirms it: after an upload over a network mount the reader sees
+        // the result at once instead of waiting for the re-read.
+        settled: Settled {
+            added: select
+                .iter()
+                .filter_map(|path| settled_entry(path))
+                .collect(),
+            moved: Vec::new(),
+        },
         select,
         moved: if mode == ClipMode::Cut {
             moved
@@ -580,6 +592,30 @@ pub(crate) fn run_paste(job: PasteJob, sink: &Sink) -> Report {
         cancelled: transferred.cancelled,
         ..Report::default()
     }
+}
+
+/// The row a finished paste put at `path`, read from what is on disk now: the
+/// scan that would describe it may take seconds over a network mount, and an
+/// entry without metadata is what the listing already tolerates.
+fn settled_entry(path: &Path) -> Option<Entry> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let is_dir = meta.is_dir();
+    Some(Entry {
+        name: path.file_name()?.to_owned(),
+        path: path.to_path_buf(),
+        kind: if is_dir {
+            EntryKind::Directory
+        } else if meta.is_symlink() {
+            EntryKind::Symlink
+        } else {
+            EntryKind::File
+        },
+        is_symlink: meta.is_symlink(),
+        size: (!is_dir).then_some(meta.len()),
+        modified: meta.modified().ok(),
+        origin: None,
+        unix: None,
+    })
 }
 
 /// The toast and its details for a finished transfer.

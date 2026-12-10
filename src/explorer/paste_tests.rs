@@ -7,6 +7,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chrono::{TimeZone, Utc};
+use fileflux::core::EntryKind;
 use fileflux::core::clipboard::ClipboardAction;
 use fileflux::core::ops::{ItemOutcome, ItemReport, TransferError};
 use gpui::{ClipboardItem, FileOperation};
@@ -1237,6 +1238,52 @@ fn copying_files_and_a_folder_keeps_the_sources_and_the_contents() -> TestResult
     assert_eq!(state.unit, Unit::Bytes);
     assert_eq!(state.total, 5 + 11 + 7 + 4);
     assert_eq!(state.done, state.total);
+    Ok(())
+}
+
+#[test]
+fn a_finished_paste_settles_its_rows_before_the_scan_lists_them() -> TestResult {
+    // After an upload the reader sees what the transfer placed without
+    // waiting for the re-read that follows it, and the row already carries
+    // the type and size it has on disk.
+    let scratch = Scratch::new("settle")?;
+    let sources = source_set(&scratch)?;
+    let dest = scratch.dir("dest")?;
+    let top: Vec<PathBuf> = sources
+        .iter()
+        .take(3)
+        .cloned()
+        .chain([scratch.0.join("src/dir")])
+        .collect();
+
+    let ran = paste(top, &dest, ClipMode::Copy, Vec::new())?;
+    let added = &ran.report.settled.added;
+    let mut names: Vec<String> = added
+        .iter()
+        .map(|entry| entry.name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.bin", "c.md", "dir"]);
+    assert!(
+        ran.report.settled.moved.is_empty(),
+        "a paste settles rows by adding them"
+    );
+
+    let file = added
+        .iter()
+        .find(|entry| entry.name == "b.bin")
+        .ok_or("the copied file's row")?;
+    assert_eq!(file.kind, EntryKind::File);
+    assert_eq!(file.size, Some(11), "the row knows the size it has on disk");
+    assert_eq!(file.path, dest.join("b.bin"));
+    assert!(!file.is_symlink);
+
+    let folder = added
+        .iter()
+        .find(|entry| entry.name == "dir")
+        .ok_or("the copied folder's row")?;
+    assert_eq!(folder.kind, EntryKind::Directory);
+    assert_eq!(folder.size, None, "a folder has no size");
     Ok(())
 }
 
