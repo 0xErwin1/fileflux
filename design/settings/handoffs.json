@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-docked-panel-live-window.html",
+  "handoffs": {
+    "01-docked-panel-live-window.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-09T10:51:26.009Z",
+      "startedAt": "2026-12-09T10:51:35.553Z",
+      "implementedAt": "2026-12-09T11:04:55.524Z",
+      "feature": "odd/tasks/connect-server-form.md",
+      "note": "Implemented in 178eb67 and 80f6e46 on feat/connect-server-edit; seen under Xvfb, no preview URL"
+    }
+  }
+}

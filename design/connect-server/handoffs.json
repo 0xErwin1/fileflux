@@ -3,12 +3,13 @@
   "chosen": "02-two-pane-recent.html",
   "handoffs": {
     "02-two-pane-recent.html": {
-      "status": "sent",
+      "status": "implemented",
       "queued": false,
       "sentAt": "2026-12-08T18:39:09.833Z",
-      "startedAt": null,
-      "implementedAt": null,
-      "feature": "odd/tasks/connect-server-form.md"
+      "startedAt": "2026-12-08T19:06:53.733Z",
+      "implementedAt": "2026-12-08T21:32:15.784Z",
+      "feature": "odd/tasks/connect-server-form.md",
+      "note": "Implemented on feat/connect-server-form (7e3486b, 8014c9f); not yet run in the app, no preview URL"
     }
   }
 }

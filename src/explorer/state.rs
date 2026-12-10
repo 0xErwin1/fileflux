@@ -811,11 +811,26 @@ impl ExplorerState {
     /// network mount takes seconds. Says whether the listing changed, so the
     /// caller can re-point its views.
     pub(crate) fn settle(&mut self, settled: &Settled) -> bool {
+        // A row belongs to the folder it sits in: settling anything else would
+        // put a file of one folder in the listing of another, and the scan of
+        // that other folder would have to take it away again.
+        let Location::Directory(current) = self.nav.current() else {
+            return false;
+        };
+        let current = current.clone();
+        let holds = |path: &Path| path.parent() == Some(current.as_path());
         let mut changed = false;
         for (from, to) in &settled.moved {
-            changed |= self.settle_moved(from, to);
+            if holds(to) {
+                changed |= self.settle_moved(from, to);
+            }
         }
-        for entry in settled.added.iter().cloned() {
+        for entry in settled
+            .added
+            .iter()
+            .filter(|entry| holds(&entry.path))
+            .cloned()
+        {
             changed |= self.settle_entry(entry);
         }
         if changed {
@@ -911,15 +926,26 @@ impl ExplorerState {
     }
 
     /// Drops every settled row from the listing, for a scan that could not
-    /// confirm anything.
+    /// confirm anything, together with the selection that named it.
     fn discard_provisional(&mut self) {
         if self.provisional.is_empty() {
             return;
         }
+        let mut dropped: Vec<PathBuf> = Vec::with_capacity(self.provisional.len());
         for provisional in std::mem::take(&mut self.provisional) {
             self.listing
                 .entries
                 .retain(|entry| entry.path != provisional.entry.path);
+            dropped.push(provisional.entry.path);
+        }
+        for path in &dropped {
+            self.selected.remove(path);
+        }
+        if self.cursor.as_ref().is_some_and(|c| dropped.contains(c)) {
+            self.cursor = None;
+        }
+        if self.anchor.as_ref().is_some_and(|a| dropped.contains(a)) {
+            self.anchor = None;
         }
         self.listing_epoch += 1;
     }
@@ -3591,6 +3617,58 @@ mod tests {
                 .iter()
                 .any(|entry| entry.path == new_folder),
             "and keeps it selected"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_settled_row_is_refused_in_a_folder_it_does_not_belong_to() -> TestResult {
+        // The row belongs to the folder it sits in: settling anything else
+        // would show a file of one folder inside another.
+        let mut state = committed()?;
+        let mut elsewhere = in_a("elsewhere.txt", EntryKind::File);
+        elsewhere.path = PathBuf::from("/fixture/b/elsewhere.txt");
+        assert!(
+            !state.settle(&added(vec![elsewhere])),
+            "a row of /fixture/b entered the listing of /fixture/a"
+        );
+        assert!(!shows(&state, "elsewhere.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_scan_drops_the_selection_of_the_row_it_drops() -> TestResult {
+        let mut state = committed()?;
+        let new_folder = PathBuf::from("/fixture/a/New folder");
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        state.select_only(&new_folder);
+        let scan = visit_scan(&mut state, "/fixture/a")?;
+        assert!(state.commit_failure(scan, "the folder could not be read".to_owned()));
+        assert!(!shows(&state, "New folder"));
+        assert!(
+            !state
+                .selected_entries()
+                .iter()
+                .any(|entry| entry.path == new_folder),
+            "a dropped row stays selected"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_lagging_commit_leaves_the_listing_ahead_of_the_scan() -> TestResult {
+        // The view keeps its own clone of the scan. After a merge the state's
+        // listing holds a row that clone does not, which is why the view has to
+        // follow the listing or it draws a gap and finds nothing to act on.
+        let mut state = committed()?;
+        assert!(state.settle(&added(vec![in_a("New folder", EntryKind::Directory)])));
+        let scan = state.begin_op_refresh().ok_or("an operation refresh")?;
+        let scanned = listing_in_a(&[("notes.txt", EntryKind::File)]);
+        let scanned_len = scanned.entries.len();
+        assert!(state.commit(scan, scanned));
+        assert!(
+            state.listing().entries.len() > scanned_len,
+            "the listing must hold the settled row the scan did not list"
         );
         Ok(())
     }

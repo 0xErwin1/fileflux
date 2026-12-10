@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-cards-and-device-group.html",
+  "handoffs": {
+    "01-cards-and-device-group.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-09T10:16:29.018Z",
+      "startedAt": null,
+      "implementedAt": "2026-12-09T10:39:15.573Z",
+      "feature": "odd/tasks/connect-server-form.md",
+      "note": "Implemented in 74a0cc6, 22770b3, 1a351fe on feat/connect-server-edit; seen under Xvfb only, no preview URL"
+    }
+  }
+}

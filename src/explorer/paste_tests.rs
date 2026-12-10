@@ -1242,6 +1242,59 @@ fn copying_files_and_a_folder_keeps_the_sources_and_the_contents() -> TestResult
 }
 
 #[test]
+fn a_skipped_paste_item_is_not_settled() -> TestResult {
+    // Nothing was placed, so nothing enters the listing: the row an operation
+    // settles is its result, never its intent.
+    let scratch = Scratch::new("settle-skip")?;
+    let dest = scratch.dir("dest")?;
+    scratch.file("dest/a.txt", "already here")?;
+    let source = scratch.file("src/a.txt", "alpha")?;
+    let ran = paste(
+        vec![source],
+        &dest,
+        ClipMode::Copy,
+        vec![ConflictAnswer {
+            choice: Conflict::Skip,
+            apply_all: false,
+        }],
+    )?;
+    assert!(ran.report.select.is_empty(), "nothing was placed");
+    assert!(
+        ran.report.settled.added.is_empty(),
+        "a skipped item was settled: {:?}",
+        ran.report.settled.added
+    );
+    Ok(())
+}
+
+#[test]
+fn keep_both_settles_the_name_it_placed() -> TestResult {
+    // The conflict dialog renames the destination; the settled row carries the
+    // name the transfer actually used, not the source's.
+    let scratch = Scratch::new("settle-both")?;
+    let dest = scratch.dir("dest")?;
+    scratch.file("dest/a.txt", "already here")?;
+    let source = scratch.file("src/a.txt", "alpha")?;
+    let ran = paste(
+        vec![source],
+        &dest,
+        ClipMode::Copy,
+        vec![ConflictAnswer {
+            choice: Conflict::KeepBoth,
+            apply_all: false,
+        }],
+    )?;
+    assert_eq!(ran.report.settled.added.len(), 1, "one row was placed");
+    let placed = ran.report.settled.added.first().ok_or("the placed row")?;
+    let selected = ran.report.select.first().ok_or("the selection")?;
+    assert_eq!(&placed.path, selected);
+    assert_ne!(placed.path, dest.join("a.txt"), "the renamed destination");
+    assert_eq!(fs::read_to_string(&placed.path)?, "alpha");
+    assert_eq!(placed.size, Some(5));
+    Ok(())
+}
+
+#[test]
 fn a_finished_paste_settles_its_rows_before_the_scan_lists_them() -> TestResult {
     // After an upload the reader sees what the transfer placed without
     // waiting for the re-read that follows it, and the row already carries

@@ -1764,6 +1764,20 @@ impl Explorer {
         self.sync_watches(id);
     }
 
+    /// Makes the tab's snapshot name exactly what its state's listing holds.
+    ///
+    /// A commit reconciles the rows an operation settled ahead of the scan,
+    /// and a failed scan drops them, so the snapshot the view draws and looks
+    /// rows up in has to follow: otherwise a kept row is drawn as a gap and F2
+    /// or Enter on it finds nothing to act on.
+    fn sync_snapshot(tab: &mut Tab) {
+        if tab.snapshot.len() == tab.state.listing().entries.len() {
+            return;
+        }
+        tab.snapshot = Arc::new(tab.state.listing().entries.clone());
+        tab.folder_label = util::folder_counts_label(&tab.snapshot);
+    }
+
     fn settle_scan(
         &mut self,
         id: TabId,
@@ -1828,6 +1842,7 @@ impl Explorer {
                 }
                 tab.snapshot = snapshot;
                 tab.folder_label = folder_label;
+                Self::sync_snapshot(tab);
                 if scan.live {
                     // A background refresh only swaps the listing: focus,
                     // path editing, scroll position and the filter stay.
@@ -1922,6 +1937,7 @@ impl Explorer {
                 let current = tab
                     .state
                     .commit_failure(scan, "the folder could not be refreshed".to_owned());
+                Self::sync_snapshot(tab);
                 if current
                     && error.kind() == io::ErrorKind::NotFound
                     && let Location::Directory(gone) = location
@@ -1935,6 +1951,7 @@ impl Explorer {
                 if !tab.state.commit_failure(scan, error.to_string()) {
                     return;
                 }
+                Self::sync_snapshot(tab);
                 log::warn!("directory scan failed: {error}");
                 // The folder still shown is what the operation changed.
                 let postponed = tab.state.begin_deferred_op_refresh();

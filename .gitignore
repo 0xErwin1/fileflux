@@ -8,3 +8,6 @@
 
 # Agent task tracking (kept locally, not published)
 /odd/
+
+# Project-local Pi agent config: absolute paths to this machine's builds
+/.pi/

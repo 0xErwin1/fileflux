@@ -1,25 +1,33 @@
 {
-  "arrangement": "column",
+  "arrangement": "free",
   "positions": {
     "system": {
       "x": 0,
       "y": 0
     },
     "01-split-chart-list.html": {
-      "x": 0,
-      "y": 1343
+      "x": 1520,
+      "y": 0
     },
     "02-table-first.html": {
-      "x": 0,
-      "y": 2368
+      "x": 3040,
+      "y": 0
     },
     "03-chrome-density.html": {
       "x": 0,
-      "y": 3393
+      "y": 1343
     },
     "04-details-panel.html": {
-      "x": 0,
-      "y": 4278
+      "x": 1520,
+      "y": 1343
+    },
+    "05-treemap-panel.html": {
+      "x": 3040,
+      "y": 1343
+    },
+    "06-cleanup-tab.html": {
+      "x": 34,
+      "y": 2464
     }
   }
 }

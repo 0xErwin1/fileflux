@@ -1,25 +1,25 @@
 {
-  "arrangement": "free",
+  "arrangement": "grid",
   "positions": {
     "system": {
       "x": 0,
-      "y": 76
+      "y": 0
     },
     "01-familiar-grid.html": {
-      "x": 70,
-      "y": 1343
+      "x": 1520,
+      "y": 0
     },
     "02-detail-list.html": {
-      "x": 70,
-      "y": 2398
+      "x": 3040,
+      "y": 0
     },
     "03-compact-grid.html": {
-      "x": 70,
-      "y": 3453
+      "x": 0,
+      "y": 1343
     },
     "04-refined-shell.html": {
-      "x": 70,
-      "y": 4508
+      "x": 1520,
+      "y": 1343
     }
   }
 }
