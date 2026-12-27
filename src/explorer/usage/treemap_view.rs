@@ -26,7 +26,7 @@ use fileflux::core::treemap::{Rect, Size, Transition, View};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement, PathBuilder, PinchEvent, Pixels, ScrollDelta,
-    ScrollWheelEvent, Stateful, Styled, WeakEntity, Window, canvas, div, point, px,
+    ScrollEvent, Stateful, Styled, WeakEntity, Window, canvas, div, point, px,
 };
 use gpui_component::ActiveTheme;
 
@@ -448,7 +448,7 @@ pub(crate) fn kind_fill(kind: Kind, depth: u32, cx: &App) -> Hsla {
 /// Ctrl), the hover, the drag that pans and the press.
 fn listen(weak: &WeakEntity<Explorer>, bounds: Bounds<Pixels>, window: &mut Window) {
     let wheel = weak.clone();
-    window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble || !bounds.contains(&event.position) {
             return;
         }

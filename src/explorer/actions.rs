@@ -2763,13 +2763,28 @@ impl Explorer {
         path: &Path,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = crate::viewer::open_list(list.to_vec(), index, cx) {
+        let opening = crate::viewer::open_list(list.to_vec(), index, cx);
+        let path = path.to_path_buf();
+        // The failure belongs to the tab that asked, not to the one shown when
+        // it arrives.
+        let id = self.active_id();
+        cx.spawn(async move |this, cx| {
+            let Err(error) = opening.await else {
+                return;
+            };
             log::warn!("cannot open the viewer: {error}");
-            self.tab_mut()
-                .state
-                .set_notice(format!("Could not open {} in the viewer", quoted(path)));
-            cx.notify();
-        }
+            let noticed = this.update(cx, |this, cx| {
+                if let Some(tab) = this.tabs.by_id_mut(id) {
+                    tab.state
+                        .set_notice(format!("Could not open {} in the viewer", quoted(&path)));
+                    cx.notify();
+                }
+            });
+            if let Err(error) = noticed {
+                log::debug!("the explorer closed before the viewer failed: {error}");
+            }
+        })
+        .detach();
     }
 
     /// The one selected entry when it is a real folder (not a link to one).

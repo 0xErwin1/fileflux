@@ -2,7 +2,7 @@
 name = "fileflux"
 version = "0.1.0-dev.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 description = "A file explorer in the Bolt family"
 license = "Apache-2.0"
 publish = false
@@ -10,23 +10,23 @@ publish = false
 default-run = "fileflux"
 
 [dependencies]
-# The GPUI stack follows DBFlux, like ReqFlux: gpui-pre 0.3.9 and
-# gpui-component / gpui-kit-assets 0.7.3, with DBFlux's patched copies taken by
+# The GPUI stack follows DBFlux, like ReqFlux: gpui 0.3.0 and
+# gpui-component / gpui-kit-assets 1.0.0, with DBFlux's patched copies taken by
 # git rev (see [patch.crates-io]) so the app, bolt and gpui-component build
 # against one GPUI.
-gpui = { package = "gpui-pre", version = "=0.3.9" }
-gpui-component = { version = "=0.7.3" }
-# The Lucide icon catalog gpui-component 0.7.3 bundles, the one the family
+gpui = { version = "=0.3.0" }
+gpui-component = { version = "=1.0.0" }
+# The Lucide icon catalog gpui-component 1.0.0 bundles, the one the family
 # links; the window draws its icons through `bolt`'s `IconSource::Svg`.
-gpui-kit-assets = { version = "=0.7.3" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.9", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui-kit-assets = { version = "=1.0.0" }
+gpui-platform = { package = "gpui_platform", version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
 # Bolt, the design system shared with DBFlux and ReqFlux, from the same DBFlux
 # rev as the GPUI stack.
-bolt = { git = "https://github.com/0xErwin1/dbflux", rev = "9a1c77733cfefdd8bfe8c617dedda56e959b0482" }
+bolt = { git = "https://github.com/0xErwin1/dbflux", rev = "0302f52d92f783dc9af618a5295400140bcd863b" }
 
 # The GPUI automation bridge (dev-only, behind the `ui-automation` feature).
-gpui-mcp = { git = "https://github.com/0xErwin1/dbflux", rev = "9a1c77733cfefdd8bfe8c617dedda56e959b0482", default-features = false, features = ["gpui-pre"], optional = true }
+gpui-mcp = { git = "https://github.com/0xErwin1/dbflux", rev = "0302f52d92f783dc9af618a5295400140bcd863b", default-features = false, features = ["gpui-pre"], optional = true }
 
 # Only what startup and logging need.
 anyhow = "1.0.104"
@@ -57,17 +57,17 @@ serde_json = { version = "=1.0.154", default-features = false, features = ["std"
 # name (the md5 of the file's URI) and png for the `tEXt` chunks that tie a
 # thumbnail to its source.
 quick-xml = { version = "=0.41.0", default-features = false }
-md-5 = { version = "=0.10.6", default-features = false }
+md-5 = { version = "=0.11.0", default-features = false }
 png = { version = "=0.18.1", default-features = false }
-# The SVG rasterizer the GPUI stack already links (gpui-pre renders its own
+# The SVG rasterizer the GPUI stack already links (gpui renders its own
 # SVGs with it), taken directly only to rasterize themed icons in colour;
 # the `=` pins reuse the exact builds already in the lock, so no new crates
 # compile.
-resvg = { version = "=0.46.0" }
+resvg = { version = "=0.49.0" }
 # Regular-expression search of names and file contents; the version is the one
 # already in the lock through the GPUI stack, so no new crate compiles.
 regex = { version = "=1.13.1" }
-usvg = { version = "=0.46.0" }
+usvg = { version = "=0.49.0" }
 # The disk usage scanner walks one folder per thread on a pool of its own; the
 # version is the one already in the lock through the GPUI stack, so no new
 # crate compiles.
@@ -88,7 +88,7 @@ secrecy = "=0.10.3"
 # process through `gpui`; declaring it makes both calls reachable from `main` and
 # from `core::child`.
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_linux = { package = "gpui-pre-linux", version = "=0.3.9" }
+gpui_linux = { package = "gpui_platform_linux", version = "=0.3.0" }
 # The Secret Service client (GNOME Keyring, KWallet) behind the secret store,
 # as in DBFlux, over the pure-Rust zbus backend: no libdbus to link. It runs on
 # `async-io`, like the `zbus` dependency above, but brings its own zbus 4.4, a
@@ -117,19 +117,17 @@ unimplemented = "warn"
 indexing_slicing = "warn"
 let_underscore_must_use = "warn"
 
-# Fileflux follows DBFlux's GPUI stack by git rev: DBFlux vendors gpui-pre 0.3.9
-# with the frame-observer hooks, gpui-base and gpui-component 0.7.3 with its
-# editor patches, and gpui-pre-linux 0.3.9 with a Wayland keymap fix (see
+# Fileflux follows DBFlux's GPUI stack by git rev: DBFlux vendors gpui 0.3.0
+# with the frame-observer hooks, gpui-base and gpui-component 1.0.0 with its
+# editor patches, and gpui_platform_linux 0.3.0 with a Wayland keymap fix (see
 # vendor/*/VENDOR.md there). Taking them by git keeps the app, bolt and
 # gpui-component on one GPUI build without copying them here. The rev is
-# DBFlux's main with the file-only clipboard offers (#1444) plus Bolt's
-# `floating_frame` (branch fix/bolt-floating-frame-7a23516, which must stay on
-# GitHub while this rev is pinned); move it to main once that lands there.
+# DBFlux's main with Bolt's `floating_frame` (#1680); move it with DBFlux.
 [patch.crates-io]
-gpui-pre = { git = "https://github.com/0xErwin1/dbflux", rev = "9a1c77733cfefdd8bfe8c617dedda56e959b0482" }
-gpui-base = { git = "https://github.com/0xErwin1/dbflux", rev = "9a1c77733cfefdd8bfe8c617dedda56e959b0482" }
-gpui-component = { git = "https://github.com/0xErwin1/dbflux", rev = "9a1c77733cfefdd8bfe8c617dedda56e959b0482" }
-gpui-pre-linux = { git = "https://github.com/0xErwin1/dbflux", rev = "9a1c77733cfefdd8bfe8c617dedda56e959b0482" }
+gpui = { git = "https://github.com/0xErwin1/dbflux", rev = "0302f52d92f783dc9af618a5295400140bcd863b" }
+gpui-base = { git = "https://github.com/0xErwin1/dbflux", rev = "0302f52d92f783dc9af618a5295400140bcd863b" }
+gpui-component = { git = "https://github.com/0xErwin1/dbflux", rev = "0302f52d92f783dc9af618a5295400140bcd863b" }
+gpui_platform_linux = { git = "https://github.com/0xErwin1/dbflux", rev = "0302f52d92f783dc9af618a5295400140bcd863b" }
 
 # Line tables keep backtraces usable at a fraction of the link time and
 # memory that full debug info costs with GPUI in the graph.

@@ -114,8 +114,18 @@
               && (builtins.match ".*(/result-[^/]*)" path) == null;
           };
 
+          # The GPUI stack needs a newer rustc than nixpkgs ships, so the
+          # source build takes the version rust-toolchain.toml pins, built for
+          # the given package set.
+          rustChannel = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain.channel;
+          rustMinimal = (rust-overlay.lib.mkRustBin { } pkgs).stable.${rustChannel}.minimal;
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = rustMinimal;
+            rustc = rustMinimal;
+          };
+
           # Source build: compiles locally.
-          fileffluxSource = pkgs.rustPlatform.buildRustPackage {
+          fileffluxSource = rustPlatform.buildRustPackage {
             pname = "fileflux";
             version = fileffluxVersion;
             src = fileffluxSrc;

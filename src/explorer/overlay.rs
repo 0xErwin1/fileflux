@@ -105,7 +105,7 @@ fn render_menu(this: &Explorer, window: &Window, cx: &mut Context<Explorer>) -> 
         &nodes,
         &menu.nav,
         layout,
-        move |event, cx| {
+        move |event, _, cx| {
             let result = match event {
                 // Running a row needs the window (it may open a dialog or move
                 // the keyboard focus), and this callback runs while the window

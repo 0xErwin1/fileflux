@@ -329,7 +329,7 @@ struct State {
     plan_key: Option<ViewKey>,
     plan: Vec<Text>,
     hatch_key: Option<(ViewKey, (i32, i32))>,
-    hatch: Vec<Path<Pixels>>,
+    hatch: Vec<Path>,
 }
 
 /// The inputs a plan is computed from: the view and the map's size.
@@ -391,22 +391,23 @@ pub(crate) fn paint(
         let frame = (ox, oy, width, height);
         // A layer is one batch of non-overlapping geometry with one draw
         // order, which is what keeps tens of thousands of tiles from each
-        // paying for the scene's overlap bookkeeping: the fills are one layer,
-        // and everything that lies over them (the hatch, the strips, the
-        // marks, the text) is another, in this order.
-        window.paint_layer(bounds, |window| {
+        // paying for the scene's overlap bookkeeping. A layer is ordered above
+        // whatever it overlaps among what was painted before it, so the fills
+        // come first and the hatch, the strips, the marks and the text each
+        // lie over them in this order. The content mask set above clips them.
+        window.paint_layer(|window| {
             paint_fills(mosaic, &view, &palette, frame, window);
         });
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             paint_hatch(mosaic, &view, &palette, frame, window);
         });
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             paint_strips(mosaic, &view, &palette, frame, window);
         });
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             paint_marks(mosaic, &view, &palette, marks, (ox, oy), window);
         });
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             paint_text(mosaic, &view, &palette, frame, window, cx);
         });
     });

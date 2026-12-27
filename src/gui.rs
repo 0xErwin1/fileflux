@@ -12,8 +12,8 @@ use anyhow::Result;
 use fileflux::cli::Target;
 use fileflux::dbus::{Primary, Request};
 use gpui::{
-    App, AppContext as _, AssetSource, Bounds, Global, QuitMode, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowId, WindowOptions, px, size,
+    App, AppContext as _, AssetSource, Bounds, Global, QuitMode, Task, TitlebarOptions,
+    WindowBounds, WindowHandle, WindowId, WindowOptions, px, size,
 };
 use gpui_component::Root;
 
@@ -78,20 +78,25 @@ pub(crate) fn open(
                 cx.set_global(crate::explorer::desktop::DesktopLink(Rc::clone(desktop)));
             }
             let opened = match &*target {
-                Target::Explorer(start) => open_explorer_window(start.clone(), None, cx).map(drop),
+                Target::Explorer(start) => open_explorer_window(start.clone(), None, cx),
                 Target::Viewer(launch) => viewer::open_window(launch, cx),
             };
-            if let Err(error) = opened {
-                error_slot.replace(Some(error));
-                cx.quit();
-                return;
-            }
-            // A forwarded launch must end with a window even when this
-            // process has none: the app-level pump opens one, since only a
-            // window's own pump could take the request otherwise.
-            if let Some(requests) = requests {
-                pump_requests(requests, cx);
-            }
+            let error_slot = Rc::clone(&error_slot);
+            let requests = requests.clone();
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                if let Err(error) = opened.await {
+                    error_slot.replace(Some(error));
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                // A forwarded launch must end with a window even when this
+                // process has none: the app-level pump opens one, since only a
+                // window's own pump could take the request otherwise.
+                if let Some(requests) = requests {
+                    cx.update(|cx| pump_requests(requests, cx));
+                }
+            })
+            .detach();
         });
 
     match startup_error.take() {
@@ -139,8 +144,9 @@ fn pump_requests(primary: Rc<Primary>, cx: &App) {
     cx.spawn(async move |cx: &mut gpui::AsyncApp| {
         loop {
             cx.background_executor().timer(REQUEST_STEP).await;
-            let opened = cx.update(|cx| show_without_window(&primary, cx));
-            if opened {
+            // Awaited here so the next step cannot open a second window while
+            // this one is still pending.
+            if show_without_window(&primary, cx).await {
                 log::info!("a forwarded launch opened a window");
             }
         }
@@ -151,8 +157,8 @@ fn pump_requests(primary: Rc<Primary>, cx: &App) {
 /// Takes the next request when no explorer window can, and opens a window on
 /// it. `true` when one was opened. A request that cannot be shown stays
 /// unanswered on purpose: its launcher then opens an instance of its own.
-fn show_without_window(primary: &Primary, cx: &mut App) -> bool {
-    if !cx.default_global::<ExplorerWindows>().none() {
+async fn show_without_window(primary: &Primary, cx: &mut gpui::AsyncApp) -> bool {
+    if !cx.update(|cx| cx.default_global::<ExplorerWindows>().none()) {
         return false;
     }
     let Some(pending) = primary.try_recv() else {
@@ -160,7 +166,8 @@ fn show_without_window(primary: &Primary, cx: &mut App) -> bool {
     };
     let request = pending.request().clone();
     let start = request.start().map(Path::to_path_buf);
-    let handle = match open_explorer_window(start, Some(request), cx) {
+    let opening = cx.update(|cx| open_explorer_window(start, Some(request), cx));
+    let handle = match opening.await {
         Ok(handle) => handle,
         Err(error) => {
             log::error!("cannot open a window for the forwarded launch: {error:#}");
@@ -247,7 +254,7 @@ fn open_explorer_window(
     start: Option<PathBuf>,
     request: Option<Request>,
     cx: &mut App,
-) -> Result<WindowHandle<Root>> {
+) -> Task<Result<WindowHandle<Root>>> {
     if !cx.has_global::<ExplorerDefaults>() {
         theme::install(theme::STARTUP_PALETTE, cx);
         bind_keys(cx);
@@ -279,7 +286,12 @@ fn open_explorer_window(
         ..Default::default()
     };
 
-    let handle = cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
+        // Registered before the open is awaited, so a forwarded launch sees
+        // this window as soon as it exists. Nothing in the open can fail after
+        // this closure runs.
+        cx.default_global::<ExplorerWindows>()
+            .opened(window.window_handle().window_id());
         // A development build can be driven by `gpui-mcp`; a release build
         // compiles this to nothing.
         crate::ui_automation::install(window, cx);
@@ -301,11 +313,7 @@ fn open_explorer_window(
             true
         });
         cx.new(|cx| Root::new(explorer, window, cx))
-    })?;
-    cx.default_global::<ExplorerWindows>()
-        .opened(handle.window_id());
-
-    Ok(handle)
+    })
 }
 
 #[cfg(test)]

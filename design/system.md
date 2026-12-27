@@ -21,7 +21,7 @@ file, so the artboards can be checked against the library mechanically.
 
 Bolt is vendored from the DBFlux checkout at
 `/home/iperez/dev/personal/Rust/dbflux-worktree/main/crates/bolt`, pinned at revision
-**9a1c777** (7a23516 plus `primitives::floating_frame`). Citations below are paths inside `crates/bolt` at that revision.
+**0302f52**. Citations below are paths inside `crates/bolt` at that revision.
 
 - `crates/bolt/src/theme.rs` — the palette roles and their mapping onto the `gpui_component`
   theme. This is where the neutral and semantic values live (not `colors/mod.rs`).
@@ -42,7 +42,7 @@ artboard shows is the metric the app draws.
 
 ### Colour
 
-The neutral ladder, darkest to lightest. Source: `crates/bolt/src/theme.rs:440-470` (dark palette),
+The neutral ladder, darkest to lightest. Source: `crates/bolt/src/theme.rs:436-466` (dark palette),
 mapped onto the theme at `crates/bolt/src/theme.rs:555-620`. Fileflux installs a cobalt accent at
 `src/theme.rs:14-29`.
 
@@ -62,8 +62,8 @@ mapped onto the theme at `crates/bolt/src/theme.rs:555-620`. Fileflux installs a
 | `--success` | `#7BE0A0` | Available volume, measured share |
 | `--warning` | `#FFC23D` | Estimates, cautions, a full disk |
 | `--danger` | `#FF6B5E` | Destructive action text and its soft fill |
-| `--hover` | `rgba(255,255,255,.04)` | Control hover (`crates/bolt/src/theme.rs:464`) |
-| `--island-edge` | `rgba(255,255,255,.05)` | Island outline (`ChromeColors::island_edge`, `crates/bolt/src/tokens.rs:635-650`) |
+| `--hover` | `rgba(255,255,255,.04)` | Control hover (`crates/bolt/src/theme.rs:460`) |
+| `--island-edge` | `rgba(255,255,255,.05)` | Island outline (`ChromeColors::island_edge`, `crates/bolt/src/tokens.rs:637-652`) |
 
 Accent roles. Fileflux's brand: `src/theme.rs:17-21`.
 
@@ -82,7 +82,7 @@ Washes derived from the accent (`crates/bolt/src/brand.rs:64-96`):
 | `--selected-row` | `rgba(157,177,255,.07)` | Selected table/list row (`theme.list_active`) |
 | `--selected-item` | `rgba(157,177,255,.12)` | Selected sidebar row, filter chip wash |
 | `--focus-wash` | `rgba(157,177,255,.25)` | Selected text |
-| `--overlay` | `rgba(5,5,7,.62)` | Modal scrim (`crates/bolt/src/theme.rs:470`) |
+| `--overlay` | `rgba(5,5,7,.62)` | Modal scrim (`crates/bolt/src/theme.rs:466`) |
 
 Rules: a selected row is the wash **plus** a 2 px `--tint` bar on its leading edge
 (`composites/list_row.rs:22-40`), never a filled row. Folder glyphs are `--info`;
@@ -91,17 +91,17 @@ Rules: a selected row is the wash **plus** a 2 px `--tint` bar on its leading ed
 #### Mixed surfaces
 
 These are derived values, each the output of a formula this file already states,
-rounded to 8-bit sRGB (Bolt mixes in `Rgba`; `crates/bolt/src/controls/button.rs:440-520`).
+rounded to 8-bit sRGB (Bolt mixes in `Rgba`; `crates/bolt/src/controls/button.rs:444-524`).
 A screen that needs a mix not listed here adds its row first; it never writes the
 literal inline.
 
 | Token | Value | Derivation |
 |---|---|---|
-| `--danger-14` | `rgba(255,107,94,.14)` | `--danger` at 14 %: `Button::danger` rest fill and text (`crates/bolt/src/controls/button.rs:130-165, 440-520`) |
+| `--danger-14` | `rgba(255,107,94,.14)` | `--danger` at 14 %: `Button::danger` rest fill and text (`crates/bolt/src/controls/button.rs:130-165, 444-524`) |
 | `--danger-22` | `rgba(255,107,94,.22)` | `--danger` at 22 %: the danger button's hover fill |
 | `--tint-14` | `rgba(157,177,255,.14)` | `--tint` at 14 %: selected secondary/ghost button fill, the highlighted menu row (`crates/bolt/src/composites/menu_popup.rs`) |
 | `--info-14` | `rgba(110,168,255,.14)` | `--info` at 14 %: the selected permission option (`src/explorer/permissions.rs:717-870`) |
-| `--progress-track` | `rgba(157,177,255,.25)` | `--tint` at 25 %: the `Progress` track, `Feedback::PROGRESS_TRACK_ALPHA` (`crates/bolt/src/tokens.rs:930`) |
+| `--progress-track` | `rgba(157,177,255,.25)` | `--tint` at 25 %: the `Progress` track, `Feedback::PROGRESS_TRACK_ALPHA` (`crates/bolt/src/tokens.rs:932`) |
 | `--hatch-line` | `rgba(247,244,247,.10)` | `--strong` at 10 %: the reclaimable hatch stroke (`src/explorer/usage/treemap_paint.rs`, `HATCH_ALPHA`, `hatch_stripes`) |
 
 Rings ladder: `src/core/usage_chart.rs:334-420` — hue `0.600 + 0.015 × ladder`,
@@ -150,7 +150,7 @@ Faces (`crates/bolt/src/typography.rs:23-32`): **Archivo** for interface text, *
 for display labels, **JetBrains Mono** for data. Weights embedded: Archivo 400/500/600/
 700/800, Archivo Expanded 700/800/900, JetBrains Mono 400/500/600/700.
 
-Size scale (`crates/bolt/src/tokens.rs:58-74`): label 11, xs 12, sm 13, base 13, lg 15, xl 18, title 20.
+Size scale (`crates/bolt/src/tokens.rs:60-76`): label 11, xs 12, sm 13, base 13, lg 15, xl 18, title 20.
 
 The eight roles (`crates/bolt/src/primitives/text.rs:20-46`); a caller may override size, weight
 or colour for one call site:
@@ -171,8 +171,8 @@ direct size is a step of the scale above a documented metric, never a new value.
 
 ### Geometry
 
-Radii are square (`crates/bolt/src/tokens.rs:78-106`). Only chamfers exist, measured along both axes
-from the cut corner (`crates/bolt/src/tokens.rs:92-113`):
+Radii are square (`crates/bolt/src/tokens.rs:80-108`). Only chamfers exist, measured along both axes
+from the cut corner (`crates/bolt/src/tokens.rs:94-115`):
 
 | Token | Value | Applies to |
 |---|---|---|
@@ -189,17 +189,17 @@ otherwise.
 
 | Token | Value | Source |
 |---|---|---|
-| Row | 28 px (compact 24) | `crates/bolt/src/tokens.rs:34-35` |
-| Header row | 40 px | `crates/bolt/src/tokens.rs:36` |
-| Toolbar | 32 px (library); the explorer's own row is 50 px | `crates/bolt/src/tokens.rs:37`, `src/explorer/toolbar.rs:275` |
-| Field / button | 30 px | `crates/bolt/src/tokens.rs:39-40`, `305-309` |
-| Checkbox | 16 px | `crates/bolt/src/tokens.rs:434` |
-| Segment | 26 px | `crates/bolt/src/tokens.rs:423` |
-| Status bar | 38 px | `crates/bolt/src/tokens.rs:1795` |
-| Status chip | 26 px | `crates/bolt/src/tokens.rs:1799` |
-| Menu row | 30 px, max 220 | `crates/bolt/src/tokens.rs:452-454` |
-| Toast | 440 px wide, 14/12 padding, limit 4 | `crates/bolt/src/tokens.rs:897-900`, `crates/bolt/src/toast.rs:267` |
-| Spacing | 4, 6, 8, 12, 16, 24 | `crates/bolt/src/tokens.rs:23-29` |
+| Row | 28 px (compact 24) | `crates/bolt/src/tokens.rs:36-37` |
+| Header row | 40 px | `crates/bolt/src/tokens.rs:38` |
+| Toolbar | 32 px (library); the explorer's own row is 50 px | `crates/bolt/src/tokens.rs:39`, `src/explorer/toolbar.rs:275` |
+| Field / button | 30 px | `crates/bolt/src/tokens.rs:41-42`, `307-311` |
+| Checkbox | 16 px | `crates/bolt/src/tokens.rs:436` |
+| Segment | 26 px | `crates/bolt/src/tokens.rs:425` |
+| Status bar | 38 px | `crates/bolt/src/tokens.rs:1882` |
+| Status chip | 26 px | `crates/bolt/src/tokens.rs:1886` |
+| Menu row | 30 px, max 220 | `crates/bolt/src/tokens.rs:454-456` |
+| Toast | 440 px wide, 14/12 padding, limit 4 | `crates/bolt/src/tokens.rs:899-902`, `crates/bolt/src/toast.rs:268` |
+| Spacing | 4, 6, 8, 12, 16, 24 | `crates/bolt/src/tokens.rs:25-31` |
 | Focus ring | 1.5 px inside the shape | `ChamferRing::focus_for`, `crates/bolt/src/primitives/chamfer.rs` |
 
 ## Components
@@ -210,7 +210,7 @@ equivalent usage is in the patterns below.
 ### Button — `controls::Button` (`crates/bolt/src/controls/button.rs`)
 
 Variants: primary, secondary (default), ghost, danger (`button.rs:24-40`). Sizes
-(`button.rs:44-100`, metrics `crates/bolt/src/tokens.rs:302-353`):
+(`button.rs:44-100`, metrics `crates/bolt/src/tokens.rs:304-355`):
 
 | Size | Height | Cut | Padding x | Gap | Font | Icon |
 |---|---|---|---|---|---|---|
@@ -218,7 +218,7 @@ Variants: primary, secondary (default), ghost, danger (`button.rs:24-40`). Sizes
 | regular | 30 | 6 | 12 | 8 | 12.5 | 15 (icon-only 16) |
 | large | 44 | 10 | 16 | 8 | 13 | 15 |
 
-Fills (`button.rs:130-165`, `440-520`): the button paints a **fill only**, no border.
+Fills (`button.rs:130-165`, `444-524`): the button paints a **fill only**, no border.
 
 | Variant | Rest | Hover | Pressed | Content |
 |---|---|---|---|---|
@@ -228,15 +228,15 @@ Fills (`button.rs:130-165`, `440-520`): the button paints a **fill only**, no bo
 | danger | `--danger` at 14 % | 22 % | 30 % | `--danger` |
 
 A selected secondary or ghost button takes the tint at the same 14/22/30 % and tint
-text. Disabled: fill and content at 45 % (`crates/bolt/src/tokens.rs:352`). Icon-only keeps the size's
+text. Disabled: fill and content at 45 % (`crates/bolt/src/tokens.rs:354`). Icon-only keeps the size's
 height and is 32 px wide at regular (24 inline, 44 large). `w_full()` stretches a
 button; the review dialog's default action uses it.
 
 ### Segmented control — `primitives::SegmentedControl` (`crates/bolt/src/primitives/segmented_control.rs`)
 
-A `--background` track with a 1 px `--line` border, cut 6 (`crates/bolt/src/tokens.rs:423-431`), 2 px
+A `--background` track with a 1 px `--line` border, cut 6 (`crates/bolt/src/tokens.rs:425-433`), 2 px
 padding, 2 px gap. Each segment is 26 px high, 10 px side padding, 6 px gap, 13 px
-icon, 12 px label (`crates/bolt/src/tokens.rs:423-431`). Active segment: a **`--raised` thumb cut 4**
+icon, 12 px label (`crates/bolt/src/tokens.rs:425-433`). Active segment: a **`--raised` thumb cut 4**
 and **`--strong` text** (`segmented_control.rs:350-380, 420-470`). Inactive: `--muted`,
 hover thumb at `--hover`. Keyboard focus draws a **2 px `--tint` underline** inside the
 segment, never a ring. Disabled: fill and content at 45 % together. A control marked
@@ -244,7 +244,7 @@ segment, never a ring. Disabled: fill and content at 45 % together. A control ma
 
 ### Checkbox — `controls::Checkbox` (`crates/bolt/src/controls/checkbox.rs`)
 
-A **16 px box cut 4** (`crates/bolt/src/tokens.rs:434-438`). Checked: `--accent` fill and a 12 px check
+A **16 px box cut 4** (`crates/bolt/src/tokens.rs:436-440`). Checked: `--accent` fill and a 12 px check
 glyph in `--on-accent` (`checkbox.rs:100-150`). Unchecked: `--line-2` ring
 (`theme.input`). Focus: the 1.5 px tint ring outside the fill (checked) or inside the
 ring (unchecked). Label: 13 px, 10 px gap, vertically centred. Disabled: ring, fill and
@@ -255,7 +255,7 @@ one is `GroupCheckbox` below.
 
 A cleanup group can be partly marked, and Bolt's `Checkbox` cannot draw that. The
 box is Bolt's `Checkbox` box and nothing else — 16 px, cut `KEYCAP`
-(`crates/bolt/src/tokens.rs:434-438`) — and **off** and **on** are exactly Bolt's two
+(`crates/bolt/src/tokens.rs:436-440`) — and **off** and **on** are exactly Bolt's two
 states: off is the inset 1.5 px `--line-2` (`theme.input`) ring, on is the `--accent`
 (`theme.primary`) fill with the 12 px check in `--on-accent` (`theme.primary_foreground`)
 (`crates/bolt/src/controls/checkbox.rs:100-150`). **Mixed** — the state Bolt omits — adds
@@ -267,7 +267,7 @@ artboard 06 draws it too.
 ### Text field and search field — `controls::input`, `controls::search_field`
 
 Height 30 (24 inline), cut 8, padding x 10, gap 8, value 12.5 px
-(`crates/bolt/src/tokens.rs:391-407`). Fill `--background`, border `--line`; focus adds a 1.5 px tint
+(`crates/bolt/src/tokens.rs:393-409`). Fill `--background`, border `--line`; focus adds a 1.5 px tint
 ring; placeholder `--muted`. A trailing action inside the field is a 24×24 icon button;
 a match count is 11.5 px mono, at most 96 px wide. The search field's filter trigger
 (`src/explorer/toolbar.rs:443-470`) is the same 24×24 box, tinted and washed while on.
@@ -275,39 +275,39 @@ a match count is 11.5 px mono, at most 96 px wide. The search field's filter tri
 ### Select trigger — `controls::select_trigger`
 
 Same box as a field: 30 px, cut 8, 10 px padding, 8 px gap, 14 px leading icon, 12 px
-chevron (`crates/bolt/src/tokens.rs:391-407`). The open menu is `Menu` below.
+chevron (`crates/bolt/src/tokens.rs:393-409`). The open menu is `Menu` below.
 
 ### Menu — `composites::menu_popup`, `composites::menu_item`
 
 Panel: `--raised`, 1 px `--line-2`, cut 12, 8 px vertical padding, 6 px row inset, rows
-30 px, max height 220 (`crates/bolt/src/tokens.rs:448-456`). Row: 13 px, 10 px padding, 8 px gap; a
+30 px, max height 220 (`crates/bolt/src/tokens.rs:450-458`). Row: 13 px, 10 px padding, 8 px gap; a
 highlighted row takes `--tint` at 14 % and `--strong` text. Section heading: 11 px
 uppercase label. Separator: 1 px `--line`. Disabled row: 45 %.
 
-### Keycap — `primitives::Kbd` (`crates/bolt/src/tokens.rs:359-369`)
+### Keycap — `primitives::Kbd` (`crates/bolt/src/tokens.rs:361-371`)
 
 Mono 10.5/14, 6 px horizontal and 2 px vertical padding, cut 4, `--line` border,
 `--muted` text. On a filled button the keycap instead takes `--on-accent` at 14 % and
 5/1 px padding.
 
-### Progress — `primitives::Progress` (`crates/bolt/src/primitives/loading_state.rs:188-260`)
+### Progress — `primitives::Progress` (`crates/bolt/src/primitives/loading_state.rs:210-282`)
 
-A 4 px track (`crates/bolt/src/tokens.rs:928`) of `--progress-track` — `--tint` at 25 %
-(`tokens.rs:930`) — with a `--tint` fill, square ends (`Radii::SM` is 0 px in the default
-style, `crates/bolt/src/tokens.rs:81-90`). One tint, no second colour. Clamped 0–1 and
+A 4 px track (`crates/bolt/src/tokens.rs:930`) of `--progress-track` — `--tint` at 25 %
+(`tokens.rs:932`) — with a `--tint` fill, square ends (`Radii::SM` is 0 px in the default
+style, `crates/bolt/src/tokens.rs:83-92`). One tint, no second colour. Clamped 0–1 and
 announced as a progress indicator; the label it takes is announced, not drawn, so its
 numbers go in mono beside it, never on the bar (rule 10).
 
 ### StatusChip — `composites::StatusChip` (`crates/bolt/src/composites/status_chip/mod.rs`)
 
 A status-bar chip: 26 px high, cut 6, 12 px padding, 8 px gap, 13 px icon
-(`crates/bolt/src/tokens.rs:1799-1803`), on the island fill. Clickable chips take `--raised` on hover
+(`crates/bolt/src/tokens.rs:1886-1890`), on the island fill. Clickable chips take `--raised` on hover
 and `--line` pressed. A toned chip draws its text semibold in the tone; with `wash()` it
 sits on the tone at 12 %.
 
 ### Island — `composites::Island` (`crates/bolt/src/composites/island.rs`)
 
-`--panel` fill, 14 px cut top-left/bottom-right (`crates/bolt/src/tokens.rs:1996-2005`), a 1 px
+`--panel` fill, 14 px cut top-left/bottom-right (`crates/bolt/src/tokens.rs:2083-2092`), a 1 px
 `--island-edge` hairline, and an 8 px desk gutter between islands and to the window
 edge. No shadow. A side panel docked inside a document repeats the gutter on its left
 and top.
@@ -316,7 +316,7 @@ and top.
 
 Header 40 px including its 1 px `--line-2` bottom edge, row 31 px (30 + 1 px divider),
 10 px cell padding, mono 12.5 px text, 10.5 px type text, 12 px header icon, 6 px
-header gap, tint at 12 % behind a selected cell (`crates/bolt/src/tokens.rs:1097-1125`). No row-number
+header gap, tint at 12 % behind a selected cell (`crates/bolt/src/tokens.rs:1099-1127`). No row-number
 gutter unless the host adds one. The explorer borrows its header height through
 `bolt::fonts::grid_header_height` (`src/explorer/table.rs:900`).
 
@@ -330,17 +330,17 @@ selection wash plus the bar, shown only while focus is visible. Rows have no cut
 ### TreeNav and document tree — `components::tree_nav`, `components::document_tree`
 
 Row 26 px, indent 14 px per depth, 12 px side padding, 7 px gap, 12 px chevron, 15 px
-icon, 13 px label, 11 px meta, 2 px selection bar (`crates/bolt/src/tokens.rs:1040-1062`). Indent
+icon, 13 px label, 11 px meta, 2 px selection bar (`crates/bolt/src/tokens.rs:1042-1064`). Indent
 guides run through the depth-0 chevron.
 
 ### Splitter — `composites::Splitter` (`crates/bolt/src/composites/splitter/mod.rs`)
 
-A 6 px gutter (`crates/bolt/src/tokens.rs:994-1004`) with a three-dot grip (2 px dots, 3 px gaps,
+A 6 px gutter (`crates/bolt/src/tokens.rs:996-1006`) with a three-dot grip (2 px dots, 3 px gaps,
 12 px total). Drag resizes, arrows step, double-click or Enter collapses. The app's
 sidebar and details handles use the same 6 px hit area with a 2 px tint line on hover
 (`src/explorer/sidebar.rs:1124-1135`).
 
-### Modal — `modals::Modal` (`crates/bolt/src/modals/modal.rs`, metrics `crates/bolt/src/tokens.rs:135-181`)
+### Modal — `modals::Modal` (`crates/bolt/src/modals/modal.rs`, metrics `crates/bolt/src/tokens.rs:137-183`)
 
 A cut-18 card, `--panel` fill, 1 px `--line-2` border, over `--overlay` (62 % desk).
 Header **46 px**, padding x **18**, 10 px gap, 16 px icon, **14 px / 700** title, a
@@ -349,13 +349,13 @@ keycap and a 13 px ghost close button. Body padding **18**, blocks 14 px apart, 
 primary last. Default width 480 (the review dialog sets 560). A danger modal adds a
 2 px `--danger` edge along the header top.
 
-### Toast — `crates/bolt/src/toast.rs` (`crates/bolt/src/tokens.rs:897-918`)
+### Toast — `crates/bolt/src/toast.rs` (`crates/bolt/src/tokens.rs:899-920`)
 
 440 px wide, 14 px horizontal and 12 px vertical padding, 4 px kind stripe, 16 px kind
 icon, 12 px close icon, title 13 / body 12.5, meta 11 mono, 8 px row gap, 16 px from the
-document edges, at most **4** stacked (`crates/bolt/src/toast.rs:267`).
+document edges, at most **4** stacked (`crates/bolt/src/toast.rs:268`).
 
-### Chart — `chart/` (`crates/bolt/src/chart/mod.rs`, `legend.rs`, `crates/bolt/src/tokens.rs:2285-2305`)
+### Chart — `chart/` (`crates/bolt/src/chart/mod.rs`, `legend.rs`, `crates/bolt/src/tokens.rs:2414-2434`)
 
 Line/column charts with axes, decimation, a stat line and a legend. Legend chip: 10 px
 square swatch, 4 px gap, 11 px label, 4 px padding, 1 px hairline; a hidden series is at
@@ -725,7 +725,7 @@ already use — instead of the empty state, and a stopped walk shows
 `Not checked: the walk stopped before it ended.`, because nothing was checked
 (`panel.rs` `findings_note`). `Review…` is enabled only when a mark waits for it and the walk is over; at
 zero marks, or while measuring, it is disabled through Bolt's own disabled state (fill and content at
-45 %, `crates/bolt/src/tokens.rs:352`), which is what the panel's `Marked` block
+45 %, `crates/bolt/src/tokens.rs:354`), which is what the panel's `Marked` block
 draws while measuring and before any mark (`panel.rs` `review_ready`).
 
 ### Cleanup table — `src/explorer/usage/cleanup.rs`

@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use fileflux::cli::ViewerLaunch;
 use gpui::{
-    App, AppContext as _, Bounds, Global, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Global, Task, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, px, size,
 };
 use gpui_component::Root;
 
@@ -31,7 +32,7 @@ impl Global for KeysBound {}
 
 /// Opens a viewer window on `launch`, installing the Bolt theme and the
 /// viewer's keys first when nothing else has (the explorer does so itself).
-pub(crate) fn open_window(launch: &ViewerLaunch, cx: &mut App) -> Result<()> {
+pub(crate) fn open_window(launch: &ViewerLaunch, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
     install_defaults(cx);
     let (list, index) = nav::plan(launch, nav::sibling_images);
     open_on(list, index, cx)
@@ -49,12 +50,16 @@ fn install_defaults(cx: &mut App) {
 
 /// Opens a viewer window on `list[index]` that walks `list` in its order:
 /// the explorer passes the images as it displays them.
-pub(crate) fn open_list(list: Vec<PathBuf>, index: usize, cx: &mut App) -> Result<()> {
+pub(crate) fn open_list(
+    list: Vec<PathBuf>,
+    index: usize,
+    cx: &mut App,
+) -> Task<Result<WindowHandle<Root>>> {
     install_defaults(cx);
     open_on(list, index, cx)
 }
 
-fn open_on(list: Vec<PathBuf>, index: usize, cx: &mut App) -> Result<()> {
+fn open_on(list: Vec<PathBuf>, index: usize, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
     let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let options = WindowOptions {
         app_id: Some("fileflux".into()),
@@ -71,12 +76,11 @@ fn open_on(list: Vec<PathBuf>, index: usize, cx: &mut App) -> Result<()> {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         let viewer = cx.new(|cx| Viewer::new(list, index, window, cx));
         viewer.update(cx, |viewer, cx| {
             window.focus(&gpui::Focusable::focus_handle(viewer, cx), cx);
         });
         cx.new(|cx| Root::new(viewer, window, cx))
-    })?;
-    Ok(())
+    })
 }

@@ -2418,7 +2418,7 @@ impl Explorer {
     pub(crate) fn wheel_zoom(
         &mut self,
         side: Side,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) -> bool {
         let over = self

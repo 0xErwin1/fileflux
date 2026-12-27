@@ -639,7 +639,7 @@ pub(crate) fn listen(weak: &gpui::WeakEntity<Explorer>, side: Side, window: &mut
         }
     });
     let wheel = weak.clone();
-    window.on_mouse_event(move |event: &gpui::ScrollWheelEvent, phase, _window, cx| {
+    window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, _window, cx| {
         // Captured before the list under the pointer scrolls: Ctrl+wheel
         // zooms and must not also scroll.
         if phase != gpui::DispatchPhase::Capture {

@@ -15,7 +15,7 @@ use gpui::{
     AnyElement, Context, Div, FocusHandle, Focusable, ImageSource, ImgResourceLoader,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     NavigationDirection, ObjectFit, ParentElement as _, Pixels, Render, RenderImage, Resource,
-    ScrollWheelEvent, Styled as _, StyledImage as _, Window, div, img, px,
+    ScrollEvent, Styled as _, StyledImage as _, Window, div, img, px,
 };
 
 use super::actions::{
@@ -457,7 +457,7 @@ impl Viewer {
         Pt::new(f32::from(position.x), f32::from(position.y) - BAR_HEIGHT)
     }
 
-    fn on_wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = f32::from(event.delta.pixel_delta(px(WHEEL_LINE)).y);
         if event.modifiers.control {
             self.zoom_steps(delta / WHEEL_NOTCH, Self::stage_point(event.position), cx);
@@ -821,7 +821,7 @@ impl Render for Viewer {
             .min_h_0()
             .overflow_hidden()
             .bg(colors.desk)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.on_wheel(event, window, cx);
             }))
             .on_mouse_down(

@@ -477,7 +477,7 @@ pub(crate) const PREVIEW_OFFSET: f32 = 12.0;
 /// pointer.
 ///
 /// GPUI prepaints a drag view at `pointer - grab`, where `grab` is the press
-/// point it hands to `on_drag` (`gpui-pre/src/window.rs`, the `active_drag`
+/// point it hands to `on_drag` (`gpui/src/window.rs`, the `active_drag`
 /// branch of the frame). Cancelling that term needs `grab + PREVIEW_OFFSET`,
 /// and it has to sit on a child: the layout engine places children by their
 /// margins and ignores the margin of the root element it lays out, which is

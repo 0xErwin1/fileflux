@@ -116,7 +116,7 @@ The root instance never joins the single-instance protocol: `--new-instance` and
 
 ## Pinned stack
 
-The GPUI stack follows DBFlux, as ReqFlux does, so all three apps build against one GPUI and one Bolt. `Cargo.toml` pins `gpui-pre` (0.3.9), `gpui-base`, `gpui-component` (0.7.3), `gpui-pre-linux` and `bolt` to one DBFlux git revision through `[patch.crates-io]`: DBFlux's patched GPUI (frame-observer hooks), its patched editor build and its Wayland keymap fix. Move that revision together with DBFlux. `flake.lock` pins the Nix inputs to the revisions ReqFlux ships. The Rust toolchain is pinned in `rust-toolchain.toml` and installed by the Nix shell. 
+The GPUI stack follows DBFlux, as ReqFlux does, so all three apps build against one GPUI and one Bolt. `Cargo.toml` pins `gpui` (0.3.0), `gpui-base`, `gpui-component` (1.0.0), `gpui_platform_linux` and `bolt` to one DBFlux git revision through `[patch.crates-io]`: DBFlux's patched GPUI (frame-observer hooks), its patched editor build and its Wayland keymap fix. Move that revision together with DBFlux. `flake.lock` pins the Nix inputs to the revisions ReqFlux ships, except `rust-overlay`, which follows DBFlux for its Rust toolchain. The Rust toolchain is pinned in `rust-toolchain.toml` and installed by the Nix shell. 
 
 ## Design
 

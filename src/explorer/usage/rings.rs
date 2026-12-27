@@ -16,8 +16,8 @@ use fileflux::core::usage::{Item, UsageTree};
 use fileflux::core::usage_chart::{self, Segment, Target};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, Stateful,
-    Styled, WeakEntity, Window, canvas, div, point, prelude::*, px,
+    MouseMoveEvent, ParentElement, Path, PathBuilder, Pixels, Point, ScrollEvent, Stateful, Styled,
+    WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 
 use super::list::{ShownKind, ShownRow, item_path};
@@ -211,7 +211,7 @@ pub(crate) fn chart_panel(
         move |bounds, _prepaint, window, _cx| {
             paint(bounds, &segments, marks, window);
             let wheel = weak_for_events.clone();
-            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _window, cx| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, _window, cx| {
                 // Wheel up shows more rings, wheel down fewer.
                 let lines = f32::from(event.delta.pixel_delta(px(16.0)).y);
                 if phase == DispatchPhase::Bubble
@@ -353,7 +353,7 @@ fn segment_path(
     max_radius: f32,
     segment: &Segment,
     mut builder: PathBuilder,
-) -> Option<Path<Pixels>> {
+) -> Option<Path> {
     let inner = segment.inner * max_radius;
     let outer = segment.outer * max_radius;
     // A full circle is one arc that cannot say where it ends: stop a hair
