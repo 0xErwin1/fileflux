@@ -21,7 +21,7 @@ file, so the artboards can be checked against the library mechanically.
 
 Bolt is vendored from the DBFlux checkout at
 `/home/iperez/dev/personal/Rust/dbflux-worktree/main/crates/bolt`, pinned at revision
-**7a23516**. Citations below are paths inside `crates/bolt` at that revision.
+**9a1c777** (7a23516 plus `primitives::floating_frame`). Citations below are paths inside `crates/bolt` at that revision.
 
 - `crates/bolt/src/theme.rs` — the palette roles and their mapping onto the `gpui_component`
   theme. This is where the neutral and semantic values live (not `colors/mod.rs`).
@@ -879,6 +879,7 @@ section headings 11 px uppercase `--muted`, 1 px separators. Disabled rows at 45
 ## Rules
 
 1. Corners are square. Only the documented cuts exist, only top-left and bottom-right.
+   The border of a menu or a dropdown list follows its cuts (Bolt's `floating_frame`).
 2. Selection is the wash plus a 2 px tint edge. Never a filled row, never a border on
    all four sides.
 3. Hover and keyboard focus are different: hover changes a fill, focus draws the 1.5 px
