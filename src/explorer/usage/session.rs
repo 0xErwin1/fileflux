@@ -879,7 +879,27 @@ impl UsageSession {
             *layouts += 1;
             *partial_map = Some(super::treemap::PartialMap::new(partial, shown, size));
         }
-        partial_map.as_ref()
+        if let Some(content) = partial_map.as_ref().map(|map| map.content) {
+            self.view = self.view.clamped(size, content);
+        }
+        self.partial_map.as_ref()
+    }
+
+    /// The laid out size of the map drawn for `size`: `size` itself while
+    /// there is none.
+    pub(crate) fn map_content(&self, size: Size) -> Size {
+        let laid = if self.tree().is_some() {
+            self.treemap
+                .as_ref()
+                .filter(|cache| cache.stamp.size == size && cache.stamp.shown == self.shown)
+                .map(|cache| cache.content)
+        } else {
+            self.partial_map
+                .as_ref()
+                .filter(|map| map.stamp.size == size && map.stamp.shown == self.shown)
+                .map(|map| map.content)
+        };
+        laid.unwrap_or(size)
     }
 
     /// Records the map's measured size; `true` when it changed.
@@ -907,8 +927,9 @@ impl UsageSession {
             return self.treemap.as_ref();
         }
         self.layouts += 1;
-        self.treemap = Some(TreemapCache::new(&tree, &self.shown, show.folder, size));
-        self.view = self.view.clamped(size);
+        let cache = TreemapCache::new(&tree, &self.shown, show.folder, size);
+        self.view = self.view.clamped(size, cache.content);
+        self.treemap = Some(cache);
         self.treemap.as_ref()
     }
 
@@ -936,7 +957,14 @@ impl UsageSession {
             let Some(cache) = self.treemap_layout(size) else {
                 return WheelAction::Redraw;
             };
-            match fileflux::core::treemap::zoom(&view, cache.tiles(), pointer, delta, size) {
+            match fileflux::core::treemap::zoom(
+                &view,
+                cache.tiles(),
+                pointer,
+                delta,
+                size,
+                cache.content,
+            ) {
                 WheelOutcome::Zoom(view) => zoom = Some(view),
                 WheelOutcome::Enter(id) => {
                     let path = cache.graph.path_of(id);
@@ -967,11 +995,20 @@ impl UsageSession {
         enter.unwrap_or(WheelAction::Redraw)
     }
 
-    /// Scrolls the zoomed map by `(dx, dy)` screen pixels, as a trackpad or a
-    /// wheel moves a map: the content follows the delta. `true` when the view
-    /// moved; at the fit scale there is nothing out of view, so it never does.
+    /// Scrolls the map by `(dx, dy)` screen pixels, as a trackpad or a wheel
+    /// moves a map: the content follows the delta. `true` when the view moved;
+    /// with the whole content in view it never does. Unzoomed there is nothing
+    /// to pan vertically, so on an overflowing map a plain vertical wheel pans
+    /// sideways.
     pub(crate) fn treemap_scroll(&mut self, dx: f32, dy: f32, size: Size) -> bool {
-        let moved = self.view.panned_by(dx, dy, size);
+        let content = self.map_content(size);
+        let unzoomed = self.view.scale <= View::MIN_SCALE;
+        let (dx, dy) = if dx == 0.0 && unzoomed && content.w > size.w {
+            (dy, 0.0)
+        } else {
+            (dx, dy)
+        };
+        let moved = self.view.panned_by(dx, dy, size, content);
         if moved == self.view {
             return false;
         }
@@ -1032,7 +1069,8 @@ impl UsageSession {
             return;
         };
         self.view = View::IDENTITY;
-        self.anim = Some(Animation::ascend(rect, size));
+        self.reveal(rect, size);
+        self.anim = Some(Animation::ascend(rect, self.view.project(rect), size));
     }
 
     /// Drops a finished animation and keeps the view it settled on.
@@ -1060,7 +1098,7 @@ impl UsageSession {
         self.pan = Some((self.view, pointer));
     }
 
-    /// Pans the zoomed map by the drag so far; `true` when the view moved.
+    /// Pans the map by the drag so far; `true` when the view moved.
     pub(crate) fn drag_to(&mut self, pointer: (f32, f32), size: Size) -> bool {
         let Some((view, start)) = self.pan else {
             return false;
@@ -1071,7 +1109,7 @@ impl UsageSession {
             origin_x: view.origin_x - (pointer.0 - start.0) / scale,
             origin_y: view.origin_y - (pointer.1 - start.1) / scale,
         }
-        .clamped(size);
+        .clamped(size, self.map_content(size));
         if moved == self.view {
             return false;
         }
@@ -1127,8 +1165,37 @@ impl UsageSession {
             return false;
         };
         let path = cache.graph.path_of(next);
+        let shown = cache.rect_of(next).zip(Some(cache.stamp.size));
         self.select(&path);
+        if let Some((rect, size)) = shown {
+            self.reveal(rect, size);
+        }
         true
+    }
+
+    /// Pans an overflowing map the least that shows `rect` (in layout pixels);
+    /// its left and top edges win when it is larger than the map.
+    fn reveal(&mut self, rect: Rect, size: Size) {
+        let content = self.map_content(size);
+        if content.w <= size.w {
+            return;
+        }
+        let shown = self.view.project(rect);
+        let along = |start: f32, extent: f32, room: f32| {
+            if start < 0.0 || extent > room {
+                -start
+            } else {
+                (room - start - extent).min(0.0)
+            }
+        };
+        let dx = along(shown.x, shown.w, size.w);
+        let dy = along(shown.y, shown.h, size.h);
+        let moved = self.view.panned_by(dx, dy, size, content);
+        if moved != self.view {
+            self.view = moved;
+            self.anim = None;
+            self.rehover(size);
+        }
     }
 
     /// The segment of the chart that stands for the selected item.

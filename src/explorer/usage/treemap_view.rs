@@ -6,7 +6,7 @@
 //! label fits, from a layout computed once per folder and size
 //! ([`fileflux::core::treemap`]). This module hands that painter its frame and
 //! turns the pointer into the session's vocabulary: the wheel and the
-//! trackpad pan the zoomed map like a map (Shift for sideways), Ctrl+wheel and
+//! trackpad pan a zoomed or overflowing map like a map (Shift for sideways), Ctrl+wheel and
 //! the pinch zoom toward the pointer, a drag pans, a press selects, and the
 //! hover washes the deepest tile under the pointer.
 //!
@@ -31,7 +31,7 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use super::session::UsageSession;
-use super::tip::FullText as _;
+use super::tip::{FullText as _, floating_card};
 use super::treemap::{TreemapHover, Under};
 use super::treemap_paint::{self, Marks, Mosaic, Palette, hatch_stripes};
 use crate::explorer::scale;
@@ -64,6 +64,9 @@ const LEGEND: [(Kind, &str); 6] = [
     (Kind::Other, "Other"),
 ];
 
+/// The height of the scroll thumb of an overflowing map.
+const THUMB_HEIGHT: f32 = 4.0;
+
 /// One region change being animated: where it started and where the same
 /// region sits in the layout being switched to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,12 +89,13 @@ impl Animation {
         }
     }
 
-    /// Leaving a folder: the folder shrinks back into its place in the parent.
-    pub(crate) fn ascend(child: Rect, size: Size) -> Self {
+    /// Leaving a folder: the folder shrinks back into its place in the parent,
+    /// `child` in layout pixels and `at` on screen.
+    pub(crate) fn ascend(child: Rect, at: Rect, size: Size) -> Self {
         let whole = Rect::new(0.0, 0.0, size.w, size.h);
         Self {
             base: child,
-            transition: Transition::new(whole, child),
+            transition: Transition::new(whole, at),
             started: Instant::now(),
         }
     }
@@ -105,6 +109,21 @@ impl Animation {
         }
         Some(view_between(self.base, self.transition.at(t)))
     }
+}
+
+/// The scroll thumb along the bottom of a map whose content is wider than it,
+/// in map pixels; `None` on a map that does not overflow.
+pub(crate) fn scroll_thumb(view: &View, viewport: Size, content: Size) -> Option<Rect> {
+    if content.w <= viewport.w {
+        return None;
+    }
+    let share = viewport.w / content.w;
+    Some(Rect::new(
+        view.origin_x * share,
+        viewport.h - THUMB_HEIGHT,
+        viewport.w / view.scale.max(View::MIN_SCALE) * share,
+        THUMB_HEIGHT,
+    ))
 }
 
 /// The view that maps `base` (in layout pixels) onto `screen`.
@@ -161,6 +180,10 @@ pub(crate) fn render(
         selected: session.selected_tile(),
         cursor: session.selected_tile(),
     };
+    let thumb = mosaic
+        .as_ref()
+        .and_then(|_| scroll_thumb(&view, size, session.map_content(size)));
+    let thumb_colour = bolt::colors(cx).muted;
     let measure = weak.clone();
     let events = weak.clone();
     let pinch = weak.clone();
@@ -193,7 +216,8 @@ pub(crate) fn render(
                     let measured =
                         Size::new(f32::from(bounds.size.width), f32::from(bounds.size.height));
                     if let Err(error) = measure.update(cx, |this, cx| {
-                        if this.usage_map_size(measured, cx) {
+                        let resized = this.usage_map_size(measured, cx);
+                        if this.usage_drop_blocked_hover() || resized {
                             window.request_animation_frame();
                         }
                     }) {
@@ -207,6 +231,11 @@ pub(crate) fn render(
                             treemap_paint::paint(mosaic, bounds, view, palette, marks, window, cx);
                         }
                         None => window.paint_quad(gpui::fill(bounds, palette.background())),
+                    }
+                    if let Some(thumb) = thumb {
+                        let origin = bounds.origin + point(px(thumb.x), px(thumb.y));
+                        let extent = gpui::size(px(thumb.w), px(thumb.h));
+                        window.paint_quad(gpui::fill(Bounds::new(origin, extent), thumb_colour));
                     }
                     listen(&events, bounds, window);
                 },
@@ -532,9 +561,6 @@ fn tooltip(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui::A
     };
     let mut card = div()
         .id("explorer-usage-map-tooltip")
-        .absolute()
-        .left(px(hover.at.0 + 12.0))
-        .top(px(hover.at.1 + 12.0))
         .max_w(px(240.0))
         .flex()
         .flex_col()
@@ -560,5 +586,34 @@ fn tooltip(session: &UsageSession, cx: &mut Context<Explorer>) -> Option<gpui::A
     if let Some(reclaim) = reclaim {
         card = card.child(div().text_color(colors.muted).child(reclaim.label()));
     }
-    Some(card.into_any_element())
+    let at = point(px(hover.at.0), px(hover.at.1));
+    Some(floating_card(at, card).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scroll_thumb_shows_where_an_overflowing_map_is() {
+        let map = Size::new(800.0, 600.0);
+        assert_eq!(scroll_thumb(&View::IDENTITY, map, map), None);
+
+        let content = Size::new(1600.0, 600.0);
+        assert_eq!(
+            scroll_thumb(&View::IDENTITY, map, content),
+            Some(Rect::new(0.0, 596.0, 400.0, 4.0))
+        );
+        let end = View::IDENTITY.panned_by(-10_000.0, 0.0, map, content);
+        assert_eq!(
+            scroll_thumb(&end, map, content),
+            Some(Rect::new(400.0, 596.0, 400.0, 4.0))
+        );
+        // Zoomed, less of the content is in view.
+        let zoomed = View::IDENTITY.at_scale((0.0, 0.0), 2.0);
+        assert_eq!(
+            scroll_thumb(&zoomed, map, content),
+            Some(Rect::new(0.0, 596.0, 200.0, 4.0))
+        );
+    }
 }

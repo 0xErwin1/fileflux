@@ -576,8 +576,8 @@ impl Explorer {
         rebuilt
     }
 
-    /// A wheel or trackpad scroll over the map: pan the zoomed map by the
-    /// delta, as a map moves. At the fit scale there is nothing to pan.
+    /// A wheel or trackpad scroll over the map: pan it by the delta, as a map
+    /// moves. With the whole map in view there is nothing to pan.
     pub(crate) fn usage_map_scroll(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         let Some(size) = self.usage().map(UsageSession::map_size) else {
             return;
@@ -836,6 +836,19 @@ impl Explorer {
         self.dialogs.is_open()
             || self.menu.is_some()
             || self.usage().is_some_and(|session| session.review)
+    }
+
+    /// Forgets what the pointer was over once something covers the map: the
+    /// hover card is painted over everything, a dialog opened from the
+    /// keyboard included. `true` when there was a hover to forget.
+    pub(crate) fn usage_drop_blocked_hover(&mut self) -> bool {
+        if !self.usage_pointer_blocked() {
+            return false;
+        }
+        self.tab_mut()
+            .usage
+            .as_mut()
+            .is_some_and(|session| session.hover_tile.take().is_some())
     }
 
     /// Closes the review dialog, keeping the marks.

@@ -632,6 +632,14 @@ disktree's map but built from this file's tokens only.
   Children thinner than **3 px**, and the tail past 96 children, fold into one
   **Others** tile (S2.1, `select_nth_unstable_by`); the bytes of a folder not listed
   below it are Others as well. A tile either has drawn children or is a filled leaf.
+- **Overflow pages.** When the largest child of the folder shown would leave the others
+  together a proportional strip narrower than 120 px (and is bigger than all of them),
+  it gets a page to itself and they go to the next one, laid out at their own scale; the
+  rule repeats on what is left (`layout_wide` in `src/core/treemap/layout.rs`). The first
+  page is the map's width less a 48 px peek of the next, the following ones half of it.
+  A map narrower than 240 px never overflows, and with no dominant child the layout is
+  the one-page one. **Areas compare only within a page, not between pages**; the labels
+  carry the sizes. Folders below the top level are never paged.
 - **Others.** The neutral `--kind-none` fill at its depth, no tint, no ring, no strip
   colour of its own, and the label `Others` (with its size) only if it fits. It is never
   drawn as selected: Others has no selection state. It does answer the pointer: the
@@ -639,7 +647,8 @@ disktree's map but built from this file's tokens only.
   items it folds (`N smaller items folded`). A click on it selects nothing and never
   drills (it is no folder), but it still starts a pan.
 - **Hover card.** The deepest tile under the pointer, Others and the walk's partial map
-  included, gets the hover wash and a card 12 px off the pointer: `--raised`, 1 px
+  included, gets the hover wash and a card 12 px off the pointer, painted over
+  everything and kept inside the window (`tip.rs` `floating_card`): `--raised`, 1 px
   `--line`, 8 px padding, up to 240 px wide — the name (`--strong`, wrapped whole), the
   size and its share of the drawn folder (`--muted`), the item count and, when the
   space can be had back, the reason.
@@ -652,7 +661,7 @@ disktree's map but built from this file's tokens only.
   `--tint` ring just inside it; hover a `--hover` wash over the deepest tile under the
   pointer. Three different visuals; none of them is a fill colour of a kind.
 - **Navigation.** The map is moved like a map, not a page. **Scroll** (a wheel or a
-  trackpad) pans a zoomed map vertically and horizontally, and **Shift + wheel** pans
+  trackpad) pans a zoomed or overflowing map vertically and horizontally, and **Shift + wheel** pans
   it sideways; **Ctrl + wheel** and the **pinch** zoom toward the pointer, with the
   same rules as before — magnify until the folder under the pointer fills the map,
   the next step enters it, and zooming out at the fit scale goes up one level
@@ -660,11 +669,13 @@ disktree's map but built from this file's tokens only.
   has no level above it inside the view: there Ctrl + wheel at the fit scale does
   nothing, and leaving the view stays Up's job. A **drag** pans too, and it starts from
   **any press inside the map** — on a tile, on an Others tile or on a gap — so no part
-  of the map refuses the gesture; only a tile also answers the click. At the fit
-  scale the whole map is in view, so scroll has nothing to pan and does nothing; it
-  never leaves a margin past the map's edge. Nothing in the pattern is drawn for
-  this: no scrollbar, no hint text, no extra control, because the legend and the
-  header already say what is on screen.
+  of the map refuses the gesture; only a tile also answers the click. Unzoomed, an overflowing map has nothing to
+  pan vertically, so a plain vertical wheel pans it sideways. The arrow keys pan it the
+  least that shows the tile they select (also the folder left when going up). With the
+  whole content in view scroll has nothing to pan and does nothing; it never leaves a
+  margin past the content's edge. Only an overflowing map draws a **scroll thumb**: 4 px
+  of `--muted` along the bottom edge, not interactive. There is no hint text and no
+  extra control.
 - **Home-sized sample.** `design/refined-usage/05-treemap-panel.html` lays out a tree
   modelled on a developer home, 880 GB and several thousand folders over 6 levels
   (`dev` with Rust projects and their `target`s, `.local/share` with containers,

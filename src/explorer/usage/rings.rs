@@ -22,6 +22,7 @@ use gpui::{
 
 use super::list::{ShownKind, ShownRow, item_path};
 use super::session::{ChartHover, UsageSession};
+use super::tip::floating_card;
 use crate::explorer::scale;
 use crate::explorer::usage_view::{CHART_COLUMN, CHART_PADDING, CHART_SIZE};
 use crate::explorer::view::Explorer;
@@ -258,8 +259,8 @@ pub(crate) fn chart_panel(
         .into_owned();
     let tooltip = session
         .hover
+        .filter(|_| !this.usage_pointer_blocked())
         .and_then(|hover| chart_tooltip(tree, session, hover, cx));
-    let _ = this;
     panel
         .child(div().flex_1())
         .child(
@@ -404,33 +405,33 @@ fn chart_tooltip(
     };
     let share = bytes as f64 / segment.parent_bytes.max(1) as f64 * 100.0;
     Some(
-        div()
-            .id("explorer-usage-tooltip")
-            .absolute()
-            .left(hover.at.x + px(12.0))
-            .top(hover.at.y + px(12.0))
-            .max_w(px(240.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .p(px(8.0))
-            .bg(colors.raised)
-            .border_1()
-            .border_color(colors.line)
-            .child(div().text_color(colors.strong).truncate().child(name))
-            .child(
-                div()
-                    .text_color(colors.muted)
-                    .child(format!("{} \u{b7} {share:.1}%", format_bytes(bytes))),
-            )
-            .when(items > 0, |tip| {
-                tip.child(
+        floating_card(
+            hover.at,
+            div()
+                .id("explorer-usage-tooltip")
+                .max_w(px(240.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(8.0))
+                .bg(colors.raised)
+                .border_1()
+                .border_color(colors.line)
+                .child(div().text_color(colors.strong).truncate().child(name))
+                .child(
                     div()
                         .text_color(colors.muted)
-                        .child(format!("{items} items")),
+                        .child(format!("{} \u{b7} {share:.1}%", format_bytes(bytes))),
                 )
-            })
-            .into_any_element(),
+                .when(items > 0, |tip| {
+                    tip.child(
+                        div()
+                            .text_color(colors.muted)
+                            .child(format!("{items} items")),
+                    )
+                }),
+        )
+        .into_any_element(),
     )
 }
 

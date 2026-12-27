@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::core::classify::{self, Kind, Reclaim, UsageSource};
-use crate::core::treemap::{Options, Rect, Tile, TileId, Tree};
+use crate::core::treemap::{Options, Size, Tile, TileId, Tree};
 use crate::core::usage::{Item, NodeId, UsageTree};
 
 /// What a folder's folded files are called on a tile: the analysis keeps them
@@ -188,9 +188,11 @@ impl UsageTiles {
         path
     }
 
-    /// Lays the drawn folder out in `area`, in unzoomed pixels.
-    pub fn layout(&self, area: Rect, options: &Options) -> Vec<Tile> {
-        crate::core::treemap::layout(self, self.root(), area, options)
+    /// Lays the drawn folder out for a map of `viewport`, in unzoomed pixels,
+    /// and says how large the laid out content is (see
+    /// [`crate::core::treemap::layout_wide`]).
+    pub fn layout(&self, viewport: Size, options: &Options) -> (Vec<Tile>, Size) {
+        crate::core::treemap::layout_wide(self, self.root(), viewport, options)
     }
 
     /// How many children the node has, as the layout asks for them.
@@ -539,7 +541,7 @@ mod tests {
         fs::write(root.join("top.bin"), vec![1u8; 30_000]).expect("top");
         let (_, tiles) = tiles(root);
 
-        let laid = tiles.layout(Rect::new(0.0, 0.0, 800.0, 600.0), &Options::default());
+        let (laid, _) = tiles.layout(Size::new(800.0, 600.0), &Options::default());
         assert!(laid.len() >= 4, "the fixture draws two levels");
         for tile in &laid {
             match tile.kind {

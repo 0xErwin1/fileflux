@@ -1,6 +1,6 @@
 //! The squarified layout itself, and the reverse hit test over its output.
 
-use super::{Kind, Rect, Tile, TileId};
+use super::{Kind, Rect, Size, Tile, TileId};
 
 /// How much of the tree to draw, and how finely.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +82,135 @@ pub fn layout<T: Tree + ?Sized>(
     let mut tiles = Vec::new();
     place(tree, root, area, 0, options, &mut tiles);
     tiles
+}
+
+/// The narrowest strip a dominant child may leave the rest of its page before
+/// it is given a page to itself, in pixels.
+const MIN_REST: f32 = 120.0;
+/// How much of the next page a first page that overflows leaves in view.
+const PEEK: f32 = 48.0;
+
+/// Lay out the children of `root` for a map of `viewport`, left to right in as
+/// many pages as it takes to keep the siblings of a dominant child readable,
+/// and return the tiles with the size of the content they cover.
+///
+/// The first page is the map's width, less [`PEEK`] when another one follows,
+/// and the following ones are half the map's width, all at its height. The
+/// largest child not placed yet is dominant when it is bigger than all the
+/// others together and would leave them a strip narrower than [`MIN_REST`] of
+/// its page. It then gets the page to itself and they go on to the next one, at
+/// their own scale: areas compare only within a page. Otherwise the rest share
+/// the page, laid out by [`layout`]. With no dominant child, or on a map
+/// narrower than twice [`MIN_REST`], that is one page: exactly [`layout`] over
+/// the map.
+pub fn layout_wide<T: Tree + ?Sized>(
+    tree: &T,
+    root: TileId,
+    viewport: Size,
+    options: &Options,
+) -> (Vec<Tile>, Size) {
+    let mut rest: Vec<(TileId, u64)> = (0..tree.child_count(root))
+        .filter_map(|index| tree.child(root, index))
+        .map(|id| (id, tree.size(id)))
+        .filter(|(_, bytes)| *bytes > 0)
+        .collect();
+    let mut listed: u64 = rest.iter().map(|(_, bytes)| *bytes).sum();
+    let unlisted = tree.size(root).saturating_sub(listed);
+    let overflows = viewport.w >= 2.0 * MIN_REST;
+    let mut tiles = Vec::new();
+    let mut x = 0.0;
+    loop {
+        let first = tiles.is_empty();
+        let page_w = if first {
+            viewport.w
+        } else {
+            (viewport.w / 2.0).round()
+        };
+        let dominant = (overflows && rest.len() > 1)
+            .then(|| {
+                rest.iter()
+                    .enumerate()
+                    .max_by(|(_, left), (_, right)| left.1.cmp(&right.1).then(right.0.cmp(&left.0)))
+                    .map(|(at, (_, bytes))| (at, *bytes))
+            })
+            .flatten()
+            .filter(|(_, bytes)| {
+                let others = listed - bytes + unlisted;
+                // Bigger than all the others too: on a page narrower than
+                // twice `MIN_REST` the strip alone would call every one of
+                // many equal children dominant.
+                *bytes > others
+                    && (others as f64) * f64::from(page_w)
+                        < f64::from(MIN_REST) * (others as f64 + *bytes as f64)
+            });
+        let Some((at, bytes)) = dominant else {
+            let page = Page {
+                tree,
+                root,
+                size: listed + unlisted,
+                children: &rest,
+            };
+            let area = Rect::new(x, 0.0, page_w, viewport.h);
+            tiles.extend(layout(&page, root, area, options));
+            return (tiles, Size::new(x + page_w, viewport.h));
+        };
+        let width = if first {
+            (viewport.w - PEEK).round()
+        } else {
+            page_w
+        };
+        let child = [rest.swap_remove(at)];
+        listed -= bytes;
+        let page = Page {
+            tree,
+            root,
+            size: bytes,
+            children: &child,
+        };
+        let area = Rect::new(x, 0.0, width, viewport.h);
+        tiles.extend(layout(&page, root, area, options));
+        x += width;
+    }
+}
+
+/// One page of a wide layout: the tree, with the root's children narrowed to
+/// the ones the page holds.
+struct Page<'a, T: ?Sized> {
+    tree: &'a T,
+    root: TileId,
+    /// What the root weighs on this page.
+    size: u64,
+    children: &'a [(TileId, u64)],
+}
+
+impl<T: Tree + ?Sized> Tree for Page<'_, T> {
+    fn size(&self, id: TileId) -> u64 {
+        if id == self.root {
+            self.size
+        } else {
+            self.tree.size(id)
+        }
+    }
+
+    fn is_folder(&self, id: TileId) -> bool {
+        self.tree.is_folder(id)
+    }
+
+    fn child_count(&self, id: TileId) -> usize {
+        if id == self.root {
+            self.children.len()
+        } else {
+            self.tree.child_count(id)
+        }
+    }
+
+    fn child(&self, id: TileId, index: usize) -> Option<TileId> {
+        if id == self.root {
+            self.children.get(index).map(|(id, _)| *id)
+        } else {
+            self.tree.child(id, index)
+        }
+    }
 }
 
 /// Place the children of `parent` inside `area`, then their own children.
@@ -999,5 +1128,76 @@ mod tests {
         assert_eq!(hit(&tiles, band.0, band.1), Some(folder));
 
         assert_eq!(hit(&tiles, -10.0, -10.0), None);
+    }
+
+    fn wide(spec: &Spec, viewport: Size) -> (Vec<Tile>, Size) {
+        let (fixture, root) = tree(spec);
+        layout_wide(&fixture, root, viewport, &plain())
+    }
+
+    fn map() -> Size {
+        Size::new(800.0, 600.0)
+    }
+
+    #[test]
+    fn a_dominant_child_leaves_its_siblings_readable_on_a_next_page() {
+        let spec = holding(2, &[dir(&[file(600), file(400)]), file(10), file(5)]);
+        let (fixture, root) = tree(&spec);
+        let (tiles, content) = layout_wide(&fixture, root, map(), &plain());
+        // A first page one peek short of the map, then half a map.
+        assert_eq!(content, Size::new(752.0 + 400.0, 600.0));
+        let big = tile_of(&tiles, 2);
+        assert_eq!(big.rect, Rect::new(0.0, 0.0, 752.0, 600.0));
+        for id in [3, 4] {
+            let rect = tile_of(&tiles, id).rect;
+            assert!(rect.x >= 752.0 && rect.right() <= content.w, "{rect:?}");
+            assert!(rect.w >= MIN_REST, "{rect:?} is not readable");
+        }
+        // The folder's unlisted bytes stay on the last page.
+        let others = tiles
+            .iter()
+            .find(|tile| matches!(tile.kind, Kind::Others { .. }))
+            .expect("the unlisted bytes");
+        assert_eq!(others.kind, Kind::Others { count: 0, bytes: 2 });
+        assert!(others.rect.x >= 752.0);
+        // Parents still come before their children, one level deeper.
+        assert_eq!(tiles[0].id, big.id);
+        assert!(tiles[1..3].iter().all(|tile| tile.depth == 1));
+        assert!(tiles[3..].iter().all(|tile| tile.depth == 0));
+    }
+
+    #[test]
+    fn without_a_dominant_child_the_wide_layout_is_the_plain_one() {
+        for (spec, viewport) in [
+            (dir(&[file(50), file(30), file(20)]), map()),
+            // A single child of any size never overflows.
+            (holding(1, &[file(1_000), file(0)]), map()),
+            // A map too narrow for two readable strips never overflows.
+            (dir(&[file(1_000), file(1)]), Size::new(239.0, 600.0)),
+        ] {
+            let (fixture, root) = tree(&spec);
+            let area = Rect::new(0.0, 0.0, viewport.w, viewport.h);
+            let expected = layout(&fixture, root, area, &plain());
+            assert_eq!(wide(&spec, viewport), (expected, viewport));
+        }
+    }
+
+    #[test]
+    fn successive_dominant_children_get_a_page_each() {
+        let spec = dir(&[file(100_000), file(1_000), file(10), file(5)]);
+        let (tiles, content) = wide(&spec, map());
+        assert_eq!(content.w, 752.0 + 400.0 + 400.0);
+        assert_eq!(tile_of(&tiles, 1).rect, Rect::new(752.0, 0.0, 400.0, 600.0));
+        assert!(tile_of(&tiles, 2).rect.x >= 1152.0);
+        assert!(tile_of(&tiles, 3).rect.x >= 1152.0);
+    }
+
+    #[test]
+    fn a_narrow_page_does_not_give_every_equal_child_a_page() {
+        // Half of 240 px is MIN_REST itself: only a child bigger than all the
+        // others together is dominant there.
+        let spec = dir(&[file(1_000_000), file(10), file(10), file(10), file(10)]);
+        let (_, content) = wide(&spec, Size::new(240.0, 600.0));
+        assert_eq!(content.w, 192.0 + 120.0);
     }
 }

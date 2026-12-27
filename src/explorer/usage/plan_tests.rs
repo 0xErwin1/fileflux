@@ -332,7 +332,7 @@ fn scrolling_pans_a_zoomed_map_and_does_nothing_at_the_fit_scale() -> io::Result
     // The hover follows what is under the pointer once the map moved: find a
     // pointer over one tile before a scroll to the far corner and another after.
     let start = TreemapView::IDENTITY.at_scale((0.0, 0.0), 2.0);
-    let end = start.panned_by(-1_000.0, -1_000.0, size);
+    let end = start.panned_by(-1_000.0, -1_000.0, size, size);
     let pointer = {
         let cache = session
             .treemap
@@ -536,6 +536,154 @@ fn the_map_selects_the_tile_under_the_pointer_and_steps_with_the_arrows() -> io:
     Ok(())
 }
 
+/// A folder whose child `big` leaves the two others a sliver.
+fn dominated(root: &Path) -> io::Result<()> {
+    put(&root.join("big/data.bin"), 4_000_000)?;
+    put(&root.join("small/data.bin"), 40_000)?;
+    put(&root.join("tiny/data.bin"), 20_000)
+}
+
+fn id_of(session: &UsageSession, path: &Path) -> io::Result<u32> {
+    session
+        .treemap
+        .as_ref()
+        .and_then(|cache| cache.tile_for(path))
+        .ok_or_else(|| io::Error::other("no tile"))
+}
+
+fn on_screen(session: &UsageSession, path: &Path) -> io::Result<fileflux::core::treemap::Rect> {
+    let id = id_of(session, path)?;
+    session
+        .treemap
+        .as_ref()
+        .and_then(|cache| cache.screen_rect(&session.view, id))
+        .ok_or_else(|| io::Error::other("no rect"))
+}
+
+#[test]
+fn a_plain_vertical_scroll_reaches_the_siblings_of_a_dominant_folder() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-overflow-scroll")?;
+    let root = scratch.path();
+    dominated(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.treemap_layout(size);
+    assert!(session.map_content(size).w > size.w, "the map overflows");
+
+    let pointer = (700.0, 300.0);
+    session.hover_map(Some(pointer), size);
+    assert!(session.treemap_scroll(0.0, -1_000.0, size));
+    assert!((session.view.origin_x - (session.map_content(size).w - size.w)).abs() < 1e-3);
+    assert_eq!(session.view.origin_y, 0.0);
+
+    let hovered = session.hover_tile.and_then(|hover| hover.tile());
+    let pressed = session.press_map(pointer, false);
+    let pressed = pressed.ok_or_else(|| io::Error::other("nothing pressed"))?;
+    assert!(!pressed.starts_with(root.join("big")), "{pressed:?}");
+    let cache = session
+        .treemap
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no layout"))?;
+    assert_eq!(hovered.map(|id| cache.graph.path_of(id)), Some(pressed));
+
+    // Zoomed in, a vertical scroll stays vertical.
+    session.view = TreemapView::IDENTITY.at_scale((0.0, 0.0), 2.0);
+    assert!(session.treemap_scroll(0.0, -60.0, size));
+    assert_eq!((session.view.origin_x, session.view.origin_y), (0.0, 30.0));
+    Ok(())
+}
+
+#[test]
+fn the_arrows_pan_to_the_tile_they_select() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-overflow-arrows")?;
+    let root = scratch.path();
+    dominated(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.set_map_size(size);
+    session.treemap_layout(size);
+
+    assert!(session.move_cursor(usage_chart::Move::Next));
+    assert_eq!(session.selected, Some(root.join("big")));
+    assert_eq!(session.view, TreemapView::IDENTITY);
+
+    assert!(session.move_cursor(usage_chart::Move::Next));
+    let rect = on_screen(&session, &root.join("small"))?;
+    assert!(rect.x >= -0.01 && rect.right() <= size.w + 0.01, "{rect:?}");
+    assert!(rect.w >= 120.0 && session.view.origin_x > 0.0, "{rect:?}");
+
+    assert!(session.move_cursor(usage_chart::Move::Previous));
+    assert_eq!(session.view, TreemapView::IDENTITY, "back to the left edge");
+    Ok(())
+}
+
+#[test]
+fn a_zoomed_overflowing_map_pans_both_ways_to_the_tile_the_arrows_select() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-overflow-zoomed-arrows")?;
+    let root = scratch.path();
+    dominated(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.set_map_size(size);
+    session.treemap_layout(size);
+    session.select(&root.join("small"));
+    session.view = TreemapView::IDENTITY.at_scale((0.0, 0.0), 2.0);
+
+    // `tiny` lies under `small`, below what a map zoomed to 2x shows.
+    assert!(on_screen(&session, &root.join("tiny"))?.y >= size.h);
+    assert!(session.move_cursor(usage_chart::Move::Next));
+    assert_eq!(session.selected, Some(root.join("tiny")));
+    let rect = on_screen(&session, &root.join("tiny"))?;
+    assert!(rect.x >= -0.01 && rect.right() <= size.w + 0.01, "{rect:?}");
+    assert!(
+        rect.y >= -0.01 && rect.bottom() <= size.h + 0.01,
+        "{rect:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_drag_reaches_the_end_of_an_overflowing_map() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-overflow-drag")?;
+    let root = scratch.path();
+    dominated(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.treemap_layout(size);
+    let end = session.map_content(size).w - size.w;
+    assert!(end > 0.0, "the map overflows");
+
+    session.press_map((790.0, 300.0), true);
+    assert!(session.drag_to((790.0 - end - 50.0, 300.0), size));
+    assert!((session.view.origin_x - end).abs() < 1e-3);
+    Ok(())
+}
+
+#[test]
+fn going_up_from_an_offscreen_child_ends_the_animation_where_it_is_shown() -> io::Result<()> {
+    let scratch = Scratch::new("treemap-overflow-ascend")?;
+    let root = scratch.path();
+    dominated(root)?;
+    let mut session = ready(root)?;
+    let size = map_size();
+    session.ascend_animation(&root.join("small"), size);
+    let rect = on_screen(&session, &root.join("small"))?;
+    assert!(rect.x >= -0.01 && rect.right() <= size.w + 0.01, "{rect:?}");
+    assert!(session.view.origin_x > 0.0);
+
+    let almost = std::time::Instant::now() + treemap_view::ANIMATION.mul_f32(0.99);
+    let last = session
+        .anim
+        .and_then(|anim| anim.view(almost))
+        .ok_or_else(|| io::Error::other("no animation"))?;
+    assert!(
+        (last.origin_x - session.view.origin_x).abs() < 1.0,
+        "{last:?}"
+    );
+    assert!((last.scale - 1.0).abs() < 1e-2);
+    Ok(())
+}
+
 #[test]
 fn the_findings_and_the_cleanup_groups_are_worked_out_when_the_analysis_ends() -> io::Result<()> {
     let scratch = Scratch::new("panel-derived")?;
@@ -617,7 +765,7 @@ fn streamed() -> fileflux::core::usage::Partial {
             PartialRow {
                 name: "small".into(),
                 is_folder: true,
-                bytes: 10,
+                bytes: 20,
                 items: 1,
                 incomplete: false,
                 done: true,
@@ -625,7 +773,7 @@ fn streamed() -> fileflux::core::usage::Partial {
             PartialRow {
                 name: "big".into(),
                 is_folder: true,
-                bytes: 90,
+                bytes: 80,
                 items: 9,
                 incomplete: false,
                 done: false,
@@ -655,7 +803,7 @@ fn the_map_draws_the_children_measured_so_far_one_level_deep() {
             Some((row.name.to_str().unwrap_or_default(), row.bytes))
         })
         .collect();
-    assert_eq!(drawn, [("big", 90), ("small", 10)], "biggest first");
+    assert_eq!(drawn, [("big", 80), ("small", 20)], "biggest first");
 
     // One level: the walk has finished no folder, so nothing below a row is
     // drawn and no tile claims a child.

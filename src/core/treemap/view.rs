@@ -96,10 +96,10 @@ impl View {
 
     /// The view after the content moved by `(dx, dy)` screen pixels, as a
     /// drag or a scroll moves it: a positive `dx` brings what was to the left
-    /// into view. Clamped to the layout, so at the fit scale, where nothing
-    /// is out of view, it never moves.
+    /// into view. Clamped to the layout, so where nothing is out of view it
+    /// never moves.
     #[must_use]
-    pub fn panned_by(&self, dx: f32, dy: f32, viewport: Size) -> Self {
+    pub fn panned_by(&self, dx: f32, dy: f32, viewport: Size, content: Size) -> Self {
         let scale = self.bounded_scale();
         let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
         Self {
@@ -107,27 +107,27 @@ impl View {
             origin_x: self.origin_x - finite(dx) / scale,
             origin_y: self.origin_y - finite(dy) / scale,
         }
-        .clamped(viewport)
+        .clamped(viewport, content)
     }
 
     /// Keep the viewport inside the layout: no empty margins, ever.
     ///
-    /// The layout is exactly as large as the viewport at scale `1`, so the
-    /// origin may only travel the distance the zoom does not already cover.
+    /// `content` is the layout's size at scale `1`, at least the viewport (see
+    /// [`super::layout_wide`]): the origin may only travel the distance the
+    /// viewport does not already cover.
     #[must_use]
-    pub fn clamped(&self, viewport: Size) -> Self {
+    pub fn clamped(&self, viewport: Size, content: Size) -> Self {
         let scale = self.bounded_scale();
-        let along = |value: f32, extent: f32| {
+        let along = |value: f32, visible: f32, extent: f32| {
             if !value.is_finite() {
                 return 0.0;
             }
-            let extent = extent.max(0.0);
-            value.clamp(0.0, (extent - extent / scale).max(0.0))
+            value.clamp(0.0, (extent - visible.max(0.0) / scale).max(0.0))
         };
         Self {
             scale,
-            origin_x: along(self.origin_x, viewport.w),
-            origin_y: along(self.origin_y, viewport.h),
+            origin_x: along(self.origin_x, viewport.w, content.w),
+            origin_y: along(self.origin_y, viewport.h, content.h),
         }
     }
 
@@ -171,13 +171,14 @@ pub fn wheel(
     pointer: (f32, f32),
     delta: f32,
     viewport: Size,
+    content: Size,
 ) -> WheelOutcome {
     let steps = if delta == 0.0 || delta.is_nan() {
         0.0
     } else {
         delta.signum()
     };
-    zoom(view, tiles, pointer, steps, viewport)
+    zoom(view, tiles, pointer, steps, viewport, content)
 }
 
 /// Decide what zooming by `steps` notches does: [`wheel`] for a fraction of a
@@ -190,9 +191,10 @@ pub fn zoom(
     pointer: (f32, f32),
     steps: f32,
     viewport: Size,
+    content: Size,
 ) -> WheelOutcome {
     if steps == 0.0 || !steps.is_finite() {
-        return WheelOutcome::Zoom(view.clamped(viewport));
+        return WheelOutcome::Zoom(view.clamped(viewport, content));
     }
     let factor = ZOOM_STEP.powf(steps.abs());
     let scale = view.bounded_scale();
@@ -203,7 +205,7 @@ pub fn zoom(
             return WheelOutcome::Ascend;
         }
         let zoomed = view.at_scale(pointer, scale * factor.recip());
-        return WheelOutcome::Zoom(zoomed.clamped(viewport));
+        return WheelOutcome::Zoom(zoomed.clamped(viewport, content));
     }
 
     // One folder decides both how far the wheel magnifies and where it then
@@ -227,7 +229,7 @@ pub fn zoom(
         return WheelOutcome::Enter(id);
     }
     let zoomed = view.at_scale(pointer, (scale * factor).clamp(View::MIN_SCALE, ceiling));
-    WheelOutcome::Zoom(zoomed.clamped(viewport))
+    WheelOutcome::Zoom(zoomed.clamped(viewport, content))
 }
 
 /// One animated region change: the region that was being looked at, and where
@@ -299,7 +301,7 @@ mod tests {
     fn zoom_until_entered(tiles: &[Tile], pointer: (f32, f32)) -> (View, WheelOutcome) {
         let mut view = View::IDENTITY;
         for _ in 0..50 {
-            match wheel(&view, tiles, pointer, 1.0, viewport()) {
+            match wheel(&view, tiles, pointer, 1.0, viewport(), viewport()) {
                 WheelOutcome::Zoom(next) => view = next,
                 decided => return (view, decided),
             }
@@ -367,7 +369,7 @@ mod tests {
             origin_x: -50.0,
             origin_y: -50.0,
         }
-        .clamped(viewport());
+        .clamped(viewport(), viewport());
         assert_eq!((pulled_out.origin_x, pulled_out.origin_y), (0.0, 0.0));
 
         let pulled_in = View {
@@ -375,7 +377,7 @@ mod tests {
             origin_x: 10_000.0,
             origin_y: 10_000.0,
         }
-        .clamped(viewport());
+        .clamped(viewport(), viewport());
         assert!((pulled_in.origin_x - 400.0).abs() < 1e-3);
         assert!((pulled_in.origin_y - 300.0).abs() < 1e-3);
 
@@ -390,7 +392,7 @@ mod tests {
             origin_x: 40.0,
             origin_y: 40.0,
         }
-        .clamped(viewport());
+        .clamped(viewport(), viewport());
         assert_eq!((identity.origin_x, identity.origin_y), (0.0, 0.0));
     }
 
@@ -403,39 +405,39 @@ mod tests {
         };
         // Content moves 40 px right and 20 px down on screen: the view moves
         // 20 and 10 base pixels toward the origin.
-        let moved = zoomed.panned_by(40.0, 20.0, viewport());
+        let moved = zoomed.panned_by(40.0, 20.0, viewport(), viewport());
         assert_eq!(moved.scale, 2.0);
         assert!((moved.origin_x - 80.0).abs() < 1e-3);
         assert!((moved.origin_y - 70.0).abs() < 1e-3);
         // The other way.
-        let back = moved.panned_by(-40.0, -20.0, viewport());
+        let back = moved.panned_by(-40.0, -20.0, viewport(), viewport());
         assert!((back.origin_x - 100.0).abs() < 1e-3);
         assert!((back.origin_y - 80.0).abs() < 1e-3);
 
         // Never past the layout: no empty margin at either end.
-        let start = zoomed.panned_by(100_000.0, 100_000.0, viewport());
+        let start = zoomed.panned_by(100_000.0, 100_000.0, viewport(), viewport());
         assert_eq!((start.origin_x, start.origin_y), (0.0, 0.0));
-        let end = zoomed.panned_by(-100_000.0, -100_000.0, viewport());
+        let end = zoomed.panned_by(-100_000.0, -100_000.0, viewport(), viewport());
         assert!((end.origin_x - 400.0).abs() < 1e-3);
         assert!((end.origin_y - 300.0).abs() < 1e-3);
 
         // A horizontal scroll leaves the vertical position alone, and the
         // other way round.
-        let sideways = zoomed.panned_by(-30.0, 0.0, viewport());
+        let sideways = zoomed.panned_by(-30.0, 0.0, viewport(), viewport());
         assert!((sideways.origin_x - 115.0).abs() < 1e-3);
         assert_eq!(sideways.origin_y, zoomed.origin_y);
-        let down = zoomed.panned_by(0.0, -30.0, viewport());
+        let down = zoomed.panned_by(0.0, -30.0, viewport(), viewport());
         assert_eq!(down.origin_x, zoomed.origin_x);
         assert!((down.origin_y - 95.0).abs() < 1e-3);
 
         // Not a number: no move.
-        let nan = zoomed.panned_by(f32::NAN, f32::INFINITY, viewport());
+        let nan = zoomed.panned_by(f32::NAN, f32::INFINITY, viewport(), viewport());
         assert_eq!((nan.origin_x, nan.origin_y), (100.0, 80.0));
     }
 
     #[test]
     fn at_the_fit_scale_there_is_nothing_to_scroll() {
-        let still = View::IDENTITY.panned_by(120.0, -80.0, viewport());
+        let still = View::IDENTITY.panned_by(120.0, -80.0, viewport(), viewport());
         assert_eq!(still, View::IDENTITY);
     }
 
@@ -444,12 +446,24 @@ mod tests {
         // No folder under the pointer: the magnification is not capped by one.
         let tiles: Vec<Tile> = Vec::new();
         let pointer = (300.0, 200.0);
-        let WheelOutcome::Zoom(half) = zoom(&View::IDENTITY, &tiles, pointer, 0.5, viewport())
-        else {
+        let WheelOutcome::Zoom(half) = zoom(
+            &View::IDENTITY,
+            &tiles,
+            pointer,
+            0.5,
+            viewport(),
+            viewport(),
+        ) else {
             panic!("half a notch zooms");
         };
-        let WheelOutcome::Zoom(whole) = zoom(&View::IDENTITY, &tiles, pointer, 1.0, viewport())
-        else {
+        let WheelOutcome::Zoom(whole) = zoom(
+            &View::IDENTITY,
+            &tiles,
+            pointer,
+            1.0,
+            viewport(),
+            viewport(),
+        ) else {
             panic!("a notch zooms");
         };
         assert!((half.scale - ZOOM_STEP.sqrt()).abs() < 1e-3);
@@ -457,18 +471,39 @@ mod tests {
         // A notch through `zoom` is a notch through `wheel`.
         assert_eq!(
             WheelOutcome::Zoom(whole),
-            wheel(&View::IDENTITY, &tiles, pointer, 1.0, viewport())
+            wheel(
+                &View::IDENTITY,
+                &tiles,
+                pointer,
+                1.0,
+                viewport(),
+                viewport()
+            )
         );
         // The point under the pointer stays under it.
         let (x, y) = half.unproject(pointer);
         assert!((x - pointer.0).abs() < 1e-3 && (y - pointer.1).abs() < 1e-3);
         // Zooming out by a fraction at the floor still asks to go up.
         assert_eq!(
-            zoom(&View::IDENTITY, &tiles, pointer, -0.25, viewport()),
+            zoom(
+                &View::IDENTITY,
+                &tiles,
+                pointer,
+                -0.25,
+                viewport(),
+                viewport()
+            ),
             WheelOutcome::Ascend
         );
         assert_eq!(
-            zoom(&View::IDENTITY, &tiles, pointer, f32::NAN, viewport()),
+            zoom(
+                &View::IDENTITY,
+                &tiles,
+                pointer,
+                f32::NAN,
+                viewport(),
+                viewport()
+            ),
             WheelOutcome::Zoom(View::IDENTITY)
         );
     }
@@ -529,7 +564,14 @@ mod tests {
         let pointer = centre(folder_at(&tiles, 0).rect);
 
         assert_eq!(
-            wheel(&View::IDENTITY, &tiles, pointer, -1.0, viewport()),
+            wheel(
+                &View::IDENTITY,
+                &tiles,
+                pointer,
+                -1.0,
+                viewport(),
+                viewport()
+            ),
             WheelOutcome::Ascend
         );
 
@@ -542,7 +584,7 @@ mod tests {
         loop {
             notches += 1;
             assert!(notches < 50, "zooming out never reached the floor");
-            match wheel(&view, &tiles, pointer, -1.0, viewport()) {
+            match wheel(&view, &tiles, pointer, -1.0, viewport(), viewport()) {
                 WheelOutcome::Zoom(next) => {
                     assert!(next.scale < view.scale, "every notch zooms out");
                     assert!(next.scale >= View::MIN_SCALE);
@@ -581,5 +623,37 @@ mod tests {
         assert!(quarter.x < middle.x && middle.x < three_quarters.x);
         assert!(three_quarters.x < to.x && three_quarters.right() < to.right());
         assert!(three_quarters.right() > middle.right());
+    }
+
+    #[test]
+    fn zooming_at_the_end_of_a_wider_content_keeps_the_point_under_the_pointer() {
+        let content = Size::new(1600.0, 600.0);
+        let end = View::IDENTITY.panned_by(-100_000.0, 0.0, viewport(), content);
+        let pointer = (600.0, 300.0);
+        let before = end.unproject(pointer);
+        let WheelOutcome::Zoom(zoomed) = zoom(&end, &[], pointer, 1.0, viewport(), content) else {
+            panic!("nothing under the pointer: a notch only magnifies");
+        };
+        let after = zoomed.unproject(pointer);
+        assert!((after.0 - before.0).abs() < 1e-2, "{before:?} {after:?}");
+        assert!((after.1 - before.1).abs() < 1e-2, "{before:?} {after:?}");
+    }
+
+    #[test]
+    fn a_wider_content_pans_to_its_end_and_no_further() {
+        let content = Size::new(1152.0, 600.0);
+        let end = View::IDENTITY.panned_by(-100_000.0, -100_000.0, viewport(), content);
+        assert_eq!((end.origin_x, end.origin_y), (352.0, 0.0));
+        let back = end.panned_by(100_000.0, 0.0, viewport(), content);
+        assert_eq!(back, View::IDENTITY);
+
+        // Zoomed, the end is still the content's right edge.
+        let zoomed = View {
+            scale: 2.0,
+            origin_x: 100_000.0,
+            origin_y: 100_000.0,
+        }
+        .clamped(viewport(), content);
+        assert_eq!((zoomed.origin_x, zoomed.origin_y), (752.0, 300.0));
     }
 }

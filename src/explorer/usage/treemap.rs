@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use fileflux::core::classify;
-use fileflux::core::treemap::{self, Options, Rect, Size, Tile, TileId, Tree, View, layout};
+use fileflux::core::treemap::{self, Options, Rect, Size, Tile, TileId, Tree, View, layout_wide};
 use fileflux::core::usage::{NodeId, Partial, PartialRow, UsageTiles, UsageTree};
 
 use super::treemap_paint::{Group, Mosaic, TileText};
@@ -162,6 +162,8 @@ pub(crate) struct PartialStamp {
 pub(crate) struct PartialMap {
     pub(crate) stamp: PartialStamp,
     pub(crate) mosaic: Rc<Mosaic>,
+    /// The laid out size at scale 1, wider than the map when it overflows.
+    pub(crate) content: Size,
     text: Rc<PartialText>,
 }
 
@@ -197,11 +199,10 @@ impl PartialMap {
     /// Lays the rows of `partial` out in `size`, as the children of `shown`.
     pub(crate) fn new(partial: &Partial, shown: &Path, size: Size) -> Self {
         let rows = partial.ranked();
-        let area = Rect::new(0.0, 0.0, size.w, size.h);
-        let tiles = layout(
+        let (tiles, content) = layout_wide(
             &PartialTiles { rows: &rows },
             PARTIAL_ROOT,
-            area,
+            size,
             &options(),
         );
         let text = Rc::new(PartialText { rows });
@@ -228,6 +229,7 @@ impl PartialMap {
                 size,
             },
             mosaic: Rc::new(mosaic),
+            content,
             text,
         }
     }
@@ -324,6 +326,8 @@ pub(crate) struct TreemapCache {
     pub(crate) stamp: Stamp,
     pub(crate) graph: Rc<UsageTiles>,
     pub(crate) mosaic: Rc<Mosaic>,
+    /// The laid out size at scale 1, wider than the map when it overflows.
+    pub(crate) content: Size,
     /// The position of each node's tile in the layout.
     index: HashMap<TileId, usize>,
 }
@@ -366,8 +370,7 @@ impl TreemapCache {
     pub(crate) fn new(tree: &Arc<UsageTree>, shown: &Path, folder: NodeId, size: Size) -> Self {
         let options = options();
         let graph = Rc::new(UsageTiles::new(Arc::clone(tree), folder));
-        let area = Rect::new(0.0, 0.0, size.w, size.h);
-        let tiles = graph.layout(area, &options);
+        let (tiles, content) = graph.layout(size, &options);
         let index = tiles
             .iter()
             .enumerate()
@@ -388,6 +391,7 @@ impl TreemapCache {
             },
             graph,
             mosaic: Rc::new(mosaic),
+            content,
             index,
         }
     }

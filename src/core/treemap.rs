@@ -21,7 +21,7 @@ mod view;
 #[cfg(test)]
 mod fixtures;
 
-pub use layout::{Options, Tree, band_fits, hit, layout};
+pub use layout::{Options, Tree, band_fits, hit, layout, layout_wide};
 pub use view::{Transition, View, WheelOutcome, ZOOM_STEP, wheel, zoom};
 
 /// The identifier of one node of the tree being laid out.
