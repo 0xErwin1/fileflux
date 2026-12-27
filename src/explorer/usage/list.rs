@@ -8,12 +8,14 @@
 //! checkable without a window (see [`super::tests`]).
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use fileflux::core::btrfs::Excluded;
 use fileflux::core::places::format_bytes;
 use fileflux::core::usage::{Item, PartialRow, Row, UsageTree};
 
-use super::session::VolumeFree;
+use super::session::{Phase, UsageSession, VolumeFree};
 use super::{ANALYZE_LABEL, MAX_LIST_ROWS};
 use crate::explorer::inspector::du_auto_allowed;
 use crate::explorer::ops::{MenuCommand, MenuItemSpec, MenuRow};
@@ -24,6 +26,8 @@ pub(crate) enum ShownKind {
     File,
     /// The files of a folder that are not listed one by one.
     Other,
+    /// A folder the analysis did not enter; it has no size.
+    Excluded(Excluded),
 }
 
 /// One row of the list, as drawn.
@@ -63,6 +67,59 @@ pub(crate) enum Activation {
     /// Open this file as usual.
     Open(PathBuf),
     None,
+}
+
+/// How many excluded folders the footer names before it cuts the list.
+const NAMED_EXCLUSIONS: usize = 3;
+
+impl UsageSession {
+    /// What the footer says is left out: the folders excluded directly under
+    /// the shown one, by name, or else the rule.
+    pub(crate) fn boundary_note(&self) -> String {
+        let names: Vec<&OsStr> = match &self.phase {
+            Phase::Ready(tree) => tree.find(&self.shown).map_or_else(Vec::new, |id| {
+                tree.excluded(id)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect()
+            }),
+            Phase::Walking(partial) | Phase::Stopped(partial) => partial
+                .excluded
+                .iter()
+                .map(|(name, _)| name.as_os_str())
+                .collect(),
+            Phase::Ask | Phase::Failed(_) => Vec::new(),
+        };
+        if names.is_empty() {
+            return "links and other drives are not entered".to_owned();
+        }
+        let mut listed: Vec<_> = names
+            .iter()
+            .take(NAMED_EXCLUSIONS)
+            .map(|name| name.to_string_lossy())
+            .collect();
+        if names.len() > NAMED_EXCLUSIONS {
+            listed.push("\u{2026}".into());
+        }
+        format!("not counted: {}", listed.join(", "))
+    }
+}
+
+/// The row of a folder of `dir` that was not entered.
+pub(super) fn excluded_row(dir: &Path, name: &OsStr, reason: Excluded, depth: usize) -> ShownRow {
+    ShownRow {
+        path: dir.join(name),
+        name: format!("{} ({})", name.to_string_lossy(), reason.label()),
+        kind: ShownKind::Excluded(reason),
+        bytes: 0,
+        items: 0,
+        incomplete: false,
+        share: 0.0,
+        depth,
+        expandable: false,
+        expanded: false,
+        pending: false,
+    }
 }
 
 /// The path an item stands for.
@@ -191,6 +248,17 @@ pub(super) fn flatten(
         if let (true, Item::Folder(child)) = (open, item) {
             flatten(tree, child, share_of, expanded, depth + 1, out);
         }
+    }
+    let excluded = tree.excluded(dir);
+    if !excluded.is_empty() {
+        let path = tree.path_of(dir);
+        let room = MAX_LIST_ROWS.saturating_sub(out.len());
+        out.extend(
+            excluded
+                .into_iter()
+                .take(room)
+                .map(|(name, reason)| excluded_row(&path, name, reason, depth)),
+        );
     }
 }
 

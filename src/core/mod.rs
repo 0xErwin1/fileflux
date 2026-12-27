@@ -9,6 +9,7 @@ pub mod admin;
 pub mod apps;
 pub mod archive;
 pub mod bookmarks;
+pub mod btrfs;
 pub mod child;
 pub mod classify;
 pub mod clipboard;

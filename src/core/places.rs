@@ -912,10 +912,7 @@ fn is_visible_mount(path: &Path, fs_type: &OsStr, user: Option<&OsStr>) -> bool 
     if path == Path::new("/") {
         return true;
     }
-    if PSEUDO_FILESYSTEMS
-        .iter()
-        .any(|pseudo| OsStr::new(pseudo) == fs_type)
-    {
+    if is_pseudo_filesystem(fs_type) {
         return false;
     }
     if path.starts_with("/proc") || path.starts_with("/sys") || path.starts_with("/dev") {
@@ -931,6 +928,63 @@ fn is_visible_mount(path: &Path, fs_type: &OsStr, user: Option<&OsStr>) -> bool 
         }
     }
     true
+}
+
+/// One line of `/proc/self/mountinfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountInfo {
+    pub point: PathBuf,
+    /// The filesystem's `major:minor`; every mount of one btrfs filesystem
+    /// shares it, though their `st_dev` differ.
+    pub device: (u32, u32),
+    pub fs_type: OsString,
+    pub source: OsString,
+    /// Mounted read-only, by its own options or the filesystem's.
+    pub read_only: bool,
+}
+
+/// The mounts of a `mountinfo` table, in table order; malformed lines are
+/// left out. Escaped paths retain their original bytes.
+#[must_use]
+pub fn parse_mountinfo(table: &[u8]) -> Vec<MountInfo> {
+    table
+        .split(|&byte| byte == b'\n')
+        .filter_map(parse_mountinfo_line)
+        .collect()
+}
+
+/// `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw`
+fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
+    let mut fields = line.split(|&byte| byte == b' ');
+    let device = str::from_utf8(fields.nth(2)?).ok()?;
+    let (major, minor) = device.split_once(':')?;
+    let point = fields.nth(1)?;
+    let options = fields.next()?;
+    // An optional run of `tag:value` pairs, then `-`.
+    fields.find(|field| *field == b"-")?;
+    let fs_type = fields.next()?;
+    let source = fields.next()?;
+    let super_options = fields.next().unwrap_or_default();
+    let read_only = [options, super_options].iter().any(|list| {
+        list.split(|&byte| byte == b',')
+            .any(|option| option == b"ro")
+    });
+    let decoded = |field| OsString::from_vec(decode_fstab_field(field));
+    Some(MountInfo {
+        point: PathBuf::from(decoded(point)),
+        device: (major.parse().ok()?, minor.parse().ok()?),
+        fs_type: decoded(fs_type),
+        source: decoded(source),
+        read_only,
+    })
+}
+
+/// Whether `fs_type` is a pseudo or system filesystem, not storage.
+#[must_use]
+pub fn is_pseudo_filesystem(fs_type: &OsStr) -> bool {
+    PSEUDO_FILESYSTEMS
+        .iter()
+        .any(|pseudo| OsStr::new(pseudo) == fs_type)
 }
 
 /// Decodes fstab-style escapes: a backslash followed by exactly three octal
@@ -1153,6 +1207,32 @@ mod tests {
             home.path().join("Downloads")
         );
         Ok(())
+    }
+
+    #[test]
+    fn mountinfo_lines_give_the_device_type_and_access_of_each_mount() {
+        let table = b"36 35 0:39 /@home /home/my\\040disk rw,noatime shared:1 master:2 - btrfs /dev/sdb1 rw,subvol=/@home\n\
+            37 35 259:1 / /boot ro,relatime - vfat /dev/sdb2 rw\nnonsense\n";
+        let mounts = parse_mountinfo(table);
+        assert_eq!(
+            mounts,
+            [
+                MountInfo {
+                    point: PathBuf::from("/home/my disk"),
+                    device: (0, 39),
+                    fs_type: "btrfs".into(),
+                    source: "/dev/sdb1".into(),
+                    read_only: false,
+                },
+                MountInfo {
+                    point: PathBuf::from("/boot"),
+                    device: (259, 1),
+                    fs_type: "vfat".into(),
+                    source: "/dev/sdb2".into(),
+                    read_only: true,
+                },
+            ]
+        );
     }
 
     /// fstab-style octal escapes in mount fields are decoded, so a mount

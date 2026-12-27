@@ -48,7 +48,7 @@ fn legend(session: &UsageSession, cx: &mut Context<Explorer>) -> gpui::AnyElemen
     let rows: Vec<ShownRow> = session
         .rows()
         .into_iter()
-        .filter(|row| row.depth == 0)
+        .filter(|row| row.depth == 0 && !matches!(row.kind, ShownKind::Excluded(_)))
         .take(3)
         .collect();
     if rows.is_empty() {

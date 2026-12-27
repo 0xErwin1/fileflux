@@ -7,12 +7,14 @@
 //! and the three byte totals. Children are contiguous (a folder allocates every
 //! subfolder in one go), which is what makes "first child, count" enough.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use super::MARKER_NAMES;
 use super::NodeId;
 use super::names::{NameId, Names};
+use crate::core::btrfs::Excluded;
 
 /// An index that names no node: the root's parent, a folder without children.
 const NONE: u32 = u32::MAX;
@@ -181,6 +183,8 @@ pub(crate) struct Arena {
     nodes: Vec<Node>,
     files: Vec<FileEntry>,
     names: Names,
+    /// The folders left out of a node, by its index; few folders have any.
+    excluded: BTreeMap<usize, Vec<(NameId, Excluded)>>,
 }
 
 impl Arena {
@@ -229,6 +233,27 @@ impl Arena {
         self.files(id)
             .get(index)
             .map(|file| self.names.get(file.name))
+    }
+
+    /// Records the folders of `dir` that were not entered, by name.
+    pub(crate) fn exclude(&mut self, dir: NodeId, mut folders: Vec<(OsString, Excluded)>) {
+        if folders.is_empty() {
+            return;
+        }
+        folders.sort_by(|a, b| a.0.cmp(&b.0));
+        let folders = folders
+            .into_iter()
+            .map(|(name, reason)| (self.names.intern(&name), reason))
+            .collect();
+        self.excluded.insert(dir.index(), folders);
+    }
+
+    pub(crate) fn excluded(&self, dir: NodeId) -> impl Iterator<Item = (&OsStr, Excluded)> + '_ {
+        self.excluded
+            .get(&dir.index())
+            .into_iter()
+            .flatten()
+            .map(|(name, reason)| (self.names.get(*name), *reason))
     }
 
     pub(crate) fn mark_incomplete(&mut self, id: NodeId) {

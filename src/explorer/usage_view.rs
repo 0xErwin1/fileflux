@@ -41,6 +41,8 @@ const HEADER_HEIGHT: f32 = 44.0;
 const HEAD_HEIGHT: f32 = 34.0;
 const ROW_HEIGHT: f32 = 28.0;
 const FOOTER_HEIGHT: f32 = 38.0;
+/// The most the footer's note on what is left out takes before it is cut.
+const BOUNDARY_WIDTH: f32 = 320.0;
 /// The horizontal padding of every list cell.
 const CELL_PADDING: f32 = 12.0;
 /// The widths of the share, size-on-disk and items columns, padding
@@ -283,12 +285,21 @@ fn status(
         TabPage::Cleanup => cleanup_status(session),
     };
     let rules = match session.page {
-        TabPage::Usage => div()
-            .flex_none()
-            .flex()
-            .gap(px(14.0))
-            .child("hard links count once")
-            .child("links and other drives are not entered"),
+        TabPage::Usage => {
+            let note = session.boundary_note();
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(14.0))
+                .child("hard links count once")
+                .child(
+                    div()
+                        .full_text("explorer-usage-footer-boundary", note.clone())
+                        .max_w(px(BOUNDARY_WIDTH))
+                        .truncate()
+                        .child(note),
+                )
+        }
         TabPage::Cleanup => div()
             .flex_none()
             .flex()
@@ -545,6 +556,7 @@ fn render_row(
         ShownKind::Folder => (gpui_kit_assets::IconName::Folder, colors.info),
         ShownKind::File => (gpui_kit_assets::IconName::File, colors.muted),
         ShownKind::Other => (gpui_kit_assets::IconName::Files, colors.muted),
+        ShownKind::Excluded(_) => (gpui_kit_assets::IconName::Folder, colors.muted),
     };
     let path = row.path.clone();
     let id = ElementId::Name(format!("explorer-usage-row-{}", path.to_string_lossy()).into());
@@ -592,6 +604,7 @@ fn render_row(
     let bar_width = SHARE_WIDTH - 2.0 * CELL_PADDING;
     let bar_fill =
         (row.share.clamp(0.0, 1.0) * bar_width).max(if row.bytes > 0 { 2.0 } else { 0.0 });
+    let excluded = matches!(row.kind, ShownKind::Excluded(_));
     let mono = bolt::fonts::editor_family(cx);
     let number_cell = |width: f32| {
         div()
@@ -649,7 +662,7 @@ fn render_row(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(if row.pending {
+                        .text_color(if row.pending || excluded {
                             colors.muted
                         } else if selected {
                             colors.strong
@@ -664,28 +677,53 @@ fn render_row(
                 .flex_none()
                 .w(px(SHARE_WIDTH))
                 .px(px(CELL_PADDING))
-                .child(div().w_full().h(px(6.0)).bg(colors.line).child(
-                    div().h_full().w(px(bar_fill)).bg(if row.pending {
-                        colors.muted
-                    } else {
-                        colors.info
-                    }),
-                )),
+                .when(!excluded, |cell| {
+                    cell.child(div().w_full().h(px(6.0)).bg(colors.line).child(
+                        div().h_full().w(px(bar_fill)).bg(if row.pending {
+                            colors.muted
+                        } else {
+                            colors.info
+                        }),
+                    ))
+                }),
         )
         .child(
             number_cell(SIZE_WIDTH)
-                .text_color(colors.strong)
-                .child(format_bytes(row.bytes)),
+                .text_color(if excluded {
+                    colors.muted
+                } else {
+                    colors.strong
+                })
+                .child(if excluded {
+                    "\u{2014}".to_owned()
+                } else {
+                    format_bytes(row.bytes)
+                }),
         )
         .child(
             number_cell(ITEMS_WIDTH)
                 .text_color(colors.muted)
                 .child(match row.kind {
-                    ShownKind::File => "\u{2014}".to_owned(),
+                    ShownKind::File | ShownKind::Excluded(_) => "\u{2014}".to_owned(),
                     _ => row.items.to_string(),
                 }),
         );
-    if actionable && row.kind != ShownKind::Other {
+    if actionable && excluded {
+        // Never selected, so Del and the menu cannot reach it; a double click
+        // opens its own analysis.
+        let click_path = row.path.clone();
+        let click_weak = weak.clone();
+        element = element.on_click(move |event: &ClickEvent, window, cx| {
+            if event.click_count() < 2 {
+                return;
+            }
+            if let Err(error) = click_weak.update(cx, |this, cx| {
+                this.usage_activate(&click_path, window, cx);
+            }) {
+                log::debug!("the row outlived its explorer: {error}");
+            }
+        });
+    } else if actionable && row.kind != ShownKind::Other {
         let click_path = row.path.clone();
         let click_weak = weak.clone();
         let menu_path = row.path.clone();

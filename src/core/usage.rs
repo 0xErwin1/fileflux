@@ -5,7 +5,9 @@
 //! The accounting rules are those of [`crate::core::du`] (and of
 //! docs/roadmap.md): allocated blocks (`st_blocks * 512`), each
 //! `(device, inode)` pair once across the whole analysis, symbolic links never
-//! followed, one filesystem, a folder that cannot be read flagged incomplete.
+//! followed, no other filesystem and no btrfs snapshot entered (see
+//! [`crate::core::btrfs`]; what is left out is recorded by name and reason), a
+//! folder that cannot be read flagged incomplete.
 //! The walk is blocking, so callers run it off the UI thread; it checks a
 //! cancel flag per entry and streams the running per-child totals through
 //! [`UsageProgress`].
@@ -50,6 +52,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arena::{Arena, Node};
 
+use super::btrfs::{Excluded, Probe};
 use super::classify;
 
 /// The device a folder is on, from its path and its own (not followed)
@@ -237,6 +240,13 @@ impl UsageTree {
     #[must_use]
     pub fn removed_bytes(&self) -> u64 {
         self.removed_bytes
+    }
+
+    /// The folders of `dir` that were not entered, by name. They hold no bytes
+    /// and are no items of it.
+    #[must_use]
+    pub fn excluded(&self, dir: NodeId) -> Vec<(&OsStr, Excluded)> {
+        self.arena.excluded(dir).collect()
     }
 
     /// The name of `dir` as the disk has it; empty for an id the tree does not
@@ -553,6 +563,8 @@ pub struct Partial {
     pub bytes: u64,
     pub items: u64,
     pub incomplete: bool,
+    /// The root's folders that are not entered.
+    pub excluded: Vec<(OsString, Excluded)>,
     /// The cleanup candidates whose subtree the walk has finished, in the
     /// order they finished. Shared, so a snapshot of an unchanged list costs a
     /// reference count.
@@ -729,7 +741,17 @@ pub fn analyze_with_device(
     cancel: &AtomicBool,
     progress: &UsageProgress,
 ) -> io::Result<UsageEnd> {
-    let result = walk::analyze(root, device_of, cancel, progress);
+    analyze_with_probe(root, Probe::system(device_of), cancel, progress)
+}
+
+/// [`analyze`] against another view of the devices and mounts.
+pub(crate) fn analyze_with_probe(
+    root: &Path,
+    probe: Probe,
+    cancel: &AtomicBool,
+    progress: &UsageProgress,
+) -> io::Result<UsageEnd> {
+    let result = walk::analyze(root, probe, cancel, progress);
     progress.finished.store(true, Ordering::Release);
     result
 }

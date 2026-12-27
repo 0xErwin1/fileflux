@@ -9,6 +9,7 @@
     clippy::unwrap_used
 )]
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::arena::Node;
 use super::*;
+use crate::core::btrfs::{Excluded, Probe};
 use crate::core::du;
+use crate::core::places::MountInfo;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -972,5 +975,150 @@ fn a_cancelled_walk_streams_nothing_it_did_not_finish() -> io::Result<()> {
     let end = analyze(scratch.path(), &cancel, &progress)?;
     assert!(matches!(end, UsageEnd::Cancelled));
     assert!(progress.snapshot().candidates.is_empty());
+    Ok(())
+}
+
+// --- btrfs subvolumes and exclusions -----------------------------------------
+
+/// A device per first folder below the scratch root, as btrfs gives one to
+/// each subvolume: `again` is the subvolume of `home` seen a second time.
+fn subvolume_devices(path: &Path, meta: &Metadata) -> u64 {
+    let other = path
+        .components()
+        .find_map(|part| match part.as_os_str().to_str()? {
+            "home" | "again" => Some(1),
+            "srv" => Some(2),
+            "snapshot" => Some(3),
+            "boot" => Some(4),
+            _ => None,
+        });
+    meta.dev() + other.unwrap_or(0)
+}
+
+fn subvolume_inodes(path: &Path, meta: &Metadata) -> u64 {
+    match path.file_name().and_then(OsStr::to_str) {
+        Some("home" | "again" | "srv" | "snapshot") => 256,
+        _ => meta.ino(),
+    }
+}
+
+/// A btrfs root at `root` with `home` and `again` mounted from the same
+/// filesystem and a vfat `boot`.
+fn btrfs_probe(root: &Path) -> io::Result<Probe> {
+    let root = fs::canonicalize(root)?;
+    let mount = |point: PathBuf, fs_type: &str, device| MountInfo {
+        point,
+        device,
+        fs_type: fs_type.into(),
+        source: "/dev/sda2".into(),
+        read_only: false,
+    };
+    Ok(Probe {
+        device_of: subvolume_devices,
+        inode_of: subvolume_inodes,
+        read_only: |_| false,
+        mounts: vec![
+            mount(root.clone(), "btrfs", (0, 39)),
+            mount(root.join("home"), "btrfs", (0, 39)),
+            mount(root.join("again"), "btrfs", (0, 39)),
+            mount(root.join("boot"), "vfat", (259, 1)),
+        ],
+    })
+}
+
+/// `again` and `srv` count; `boot`, `.snapshots/1/snapshot` and `home` do not:
+/// `home` and `again` show one subvolume, and `again` sorts first.
+fn subvolumes(root: &Path) -> io::Result<()> {
+    for folder in ["home", "again", "srv", ".snapshots/1/snapshot", "boot"] {
+        fs::create_dir_all(root.join(folder))?;
+        fs::write(root.join(folder).join("data"), vec![1u8; 50_000])?;
+    }
+    Ok(())
+}
+
+/// What the subvolume fixture counts: `again` (not `home`) and `srv`.
+fn counted_bytes(root: &Path) -> io::Result<u64> {
+    let mut bytes = 0;
+    for path in [
+        "",
+        "again",
+        "again/data",
+        "srv",
+        "srv/data",
+        ".snapshots",
+        ".snapshots/1",
+    ] {
+        bytes += blocks(&root.join(path))?;
+    }
+    Ok(bytes)
+}
+
+fn probed(root: &Path) -> io::Result<(UsageTree, Partial)> {
+    let progress = UsageProgress::default();
+    match analyze_with_probe(root, btrfs_probe(root)?, &AtomicBool::new(false), &progress)? {
+        UsageEnd::Done(tree) => Ok((tree, progress.snapshot())),
+        UsageEnd::Cancelled => Err(io::Error::other("cancelled")),
+    }
+}
+
+#[test]
+fn a_subvolume_of_the_same_filesystem_counts_toward_the_root() -> io::Result<()> {
+    let scratch = Scratch::new("subvolume")?;
+    let root = scratch.path();
+    subvolumes(root)?;
+    let (tree, partial) = probed(root)?;
+    assert_eq!(tree.total(UsageTree::ROOT), counted_bytes(root)?);
+    assert_eq!(partial.bytes, tree.total(UsageTree::ROOT));
+    let rows = tree.rows(UsageTree::ROOT);
+    assert!(named(&rows, "srv").is_some_and(|row| row.items == 1));
+    assert!(named(&rows, "again").is_some_and(|row| row.items == 1));
+    Ok(())
+}
+
+#[test]
+fn an_excluded_folder_is_recorded_with_its_reason_and_adds_nothing() -> io::Result<()> {
+    let scratch = Scratch::new("excluded")?;
+    let root = scratch.path();
+    subvolumes(root)?;
+    let (tree, partial) = probed(root)?;
+    let expected = [
+        (OsStr::new("boot"), Excluded::OtherDrive),
+        (OsStr::new("home"), Excluded::OtherDrive),
+    ];
+    assert_eq!(tree.excluded(UsageTree::ROOT), expected);
+    let streamed: Vec<_> = partial
+        .excluded
+        .iter()
+        .map(|(name, reason)| (name.as_os_str(), *reason))
+        .collect();
+    assert_eq!(streamed, expected);
+    let one = tree
+        .find(&root.join(".snapshots/1"))
+        .ok_or_else(|| io::Error::other("no .snapshots/1"))?;
+    assert_eq!(
+        tree.excluded(one),
+        [(OsStr::new("snapshot"), Excluded::Snapshot)]
+    );
+    assert_eq!(tree.item_count(one), 0);
+    assert_eq!(tree.find(&root.join("boot")), None);
+    // again, again/data, srv, srv/data, .snapshots, .snapshots/1.
+    assert_eq!(tree.item_count(UsageTree::ROOT), 6);
+    assert!(!tree.is_incomplete(UsageTree::ROOT) && !partial.incomplete);
+    Ok(())
+}
+
+#[test]
+fn the_folder_size_follows_the_same_boundary() -> io::Result<()> {
+    let scratch = Scratch::new("du-subvolume")?;
+    let root = scratch.path();
+    subvolumes(root)?;
+    let progress = du::Progress::default();
+    let end = du::walk_with_probe(root, btrfs_probe(root)?, &AtomicBool::new(false), &progress)?;
+    let du::WalkEnd::Done(usage) = end else {
+        return Err(io::Error::other("cancelled"));
+    };
+    assert_eq!(usage.bytes, counted_bytes(root)?);
+    assert_eq!((usage.files, usage.folders), (2, 4));
+    assert!(!usage.incomplete);
     Ok(())
 }

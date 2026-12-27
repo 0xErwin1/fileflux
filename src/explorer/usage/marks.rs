@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use fileflux::core::places::parse_mountinfo;
 use fileflux::core::usage::UsageTree;
 
 /// One mount point of `/proc/self/mountinfo`, as the volume test needs it.
@@ -178,52 +179,20 @@ impl Marks {
 
 /// The mounts `/proc/self/mountinfo` lists; empty when it cannot be read.
 pub(crate) fn mounts() -> Vec<Mount> {
-    std::fs::read_to_string("/proc/self/mountinfo")
-        .map(|text| text.lines().filter_map(parse_mount).collect())
+    std::fs::read("/proc/self/mountinfo")
+        .map(|table| parse_mounts(&table))
         .unwrap_or_default()
 }
 
-/// One line of `mountinfo`, with its octal escapes decoded.
-fn parse_mount(line: &str) -> Option<Mount> {
-    let mut fields = line.split(' ');
-    // `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue`
-    let _id = fields.next()?;
-    let _parent = fields.next()?;
-    let _device = fields.next()?;
-    let _root = fields.next()?;
-    let mount_point = decode(fields.next()?);
-    // The options, then an optional run of `tag:value` pairs, then `-`.
-    let mut separator = fields.by_ref().skip_while(|field| *field != "-");
-    separator.next()?;
-    let fstype = fields.next()?.to_owned();
-    let source = decode(fields.next()?);
-    Some(Mount {
-        mount_point: PathBuf::from(mount_point),
-        source,
-        fstype,
-    })
-}
-
-/// Decodes the `\040` style escapes mountinfo writes for space, tab, newline
-/// and backslash.
-fn decode(field: &str) -> String {
-    let mut out = String::with_capacity(field.len());
-    let mut chars = field.chars();
-    while let Some(char) = chars.next() {
-        if char != '\\' {
-            out.push(char);
-            continue;
-        }
-        let digits: String = chars.by_ref().take(3).collect();
-        match u8::from_str_radix(&digits, 8).ok().map(char::from) {
-            Some(decoded) => out.push(decoded),
-            None => {
-                out.push('\\');
-                out.push_str(&digits);
-            }
-        }
-    }
-    out
+fn parse_mounts(table: &[u8]) -> Vec<Mount> {
+    parse_mountinfo(table)
+        .into_iter()
+        .map(|mount| Mount {
+            mount_point: mount.point,
+            source: mount.source.to_string_lossy().into_owned(),
+            fstype: mount.fs_type.to_string_lossy().into_owned(),
+        })
+        .collect()
 }
 
 /// The volume holding `path`: the mount with the longest mount point above it,
@@ -285,10 +254,10 @@ mod tests {
     #[test]
     fn a_mount_line_is_read_with_its_escapes() {
         let line = "36 35 98:0 / /home/my\\040disk rw,noatime master:1 - ext4 /dev/sdb1 rw";
-        let mount = parse_mount(line).expect("a mount");
+        let mount = parse_mounts(line.as_bytes()).pop().expect("a mount");
         assert_eq!(mount.mount_point, PathBuf::from("/home/my disk"));
         assert_eq!(mount.source, "/dev/sdb1");
         assert_eq!(mount.fstype, "ext4");
-        assert_eq!(parse_mount("nonsense"), None);
+        assert_eq!(parse_mounts(b"nonsense"), []);
     }
 }

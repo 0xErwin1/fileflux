@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use fileflux::core::Location;
-use fileflux::core::usage::{Partial, PartialRow, UsageEnd, UsageProgress, UsageTree, analyze};
+use fileflux::core::btrfs::Excluded;
+use fileflux::core::usage::{
+    Partial, PartialRow, UsageEnd, UsageProgress, UsageTree, analyze, analyze_with_device,
+};
 
 use super::*;
 use crate::explorer::arrange::Arrangement;
@@ -1015,4 +1018,61 @@ fn the_review_button_needs_a_mark_before_it_can_be_pressed() -> io::Result<()> {
         "a mark is what Review\u{2026} acts on"
     );
     Ok(())
+}
+
+// --- excluded folders ----------------------------------------------------------
+
+fn boot_elsewhere(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.dev() + u64::from(path.file_name().is_some_and(|name| name == "boot"))
+}
+
+#[test]
+fn an_excluded_folder_is_a_row_after_the_measured_ones_and_is_named_below() -> io::Result<()> {
+    let scratch = Scratch::new("excluded")?;
+    let root = scratch.path();
+    sample(root)?;
+    fs::create_dir(root.join("boot"))?;
+    fs::write(root.join("boot/kernel"), vec![1u8; 500_000])?;
+    let progress = UsageProgress::default();
+    let end = analyze_with_device(root, boot_elsewhere, &AtomicBool::new(false), &progress)?;
+    let UsageEnd::Done(tree) = end else {
+        return Err(io::Error::other("cancelled"));
+    };
+    let mut session = UsageSession::walking(root.to_path_buf());
+
+    session.progress(progress.snapshot());
+    let walking = session.rows();
+    session.finish(tree);
+    let finished = session.rows();
+    for rows in [&walking, &finished] {
+        assert_eq!(names(rows), ["a", "b", "top.bin", "boot (other drive)"]);
+        let boot = &rows[3];
+        assert_eq!(boot.kind, ShownKind::Excluded(Excluded::OtherDrive));
+        assert_eq!((boot.bytes, boot.items, boot.share), (0, 0, 0.0));
+        assert!(!boot.expandable && !boot.pending);
+    }
+    assert_eq!(
+        session.activation(&root.join("boot")),
+        Activation::Drill(root.join("boot"))
+    );
+    assert_eq!(session.boundary_note(), "not counted: boot");
+    session.show(&root.join("a"));
+    assert_eq!(
+        session.boundary_note(),
+        "links and other drives are not entered"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_footer_names_only_the_first_excluded_folders() {
+    let mut session = UsageSession::walking(PathBuf::from("/"));
+    session.progress(Partial {
+        excluded: ["boot", "dev", "proc", "run", "sys"]
+            .map(|name| (name.into(), Excluded::System))
+            .to_vec(),
+        ..Partial::default()
+    });
+    assert_eq!(session.boundary_note(), "not counted: boot, dev, proc, …");
 }

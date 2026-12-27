@@ -40,9 +40,10 @@ use rayon::{Scope, ThreadPoolBuilder};
 
 use super::arena::{Arena, FolderScan, ScanDir, ScanFile};
 use super::{
-    DeviceOf, MARKER_NAMES, MAX_FILES_PER_FOLDER, NodeId, Partial, PartialRow, StreamedCandidate,
-    UsageEnd, UsageProgress, UsageTree, marker_in, system_time_of,
+    MARKER_NAMES, MAX_FILES_PER_FOLDER, NodeId, Partial, PartialRow, StreamedCandidate, UsageEnd,
+    UsageProgress, UsageTree, marker_in, system_time_of,
 };
+use crate::core::btrfs::{Boundary, Probe};
 use crate::core::classify::{Reclaim, folder_reclaim};
 use crate::core::du;
 
@@ -53,7 +54,7 @@ const MAX_THREADS: usize = 16;
 /// `progress`. `None` from a scan means the cancel flag was raised.
 pub(super) fn analyze(
     root: &Path,
-    device_of: DeviceOf,
+    probe: Probe,
     cancel: &AtomicBool,
     progress: &UsageProgress,
 ) -> io::Result<UsageEnd> {
@@ -65,16 +66,17 @@ pub(super) fn analyze(
         .map_or_else(|| root.as_os_str().to_owned(), OsStr::to_owned);
     let mut arena = Arena::default();
     arena.new_root(&name, own_blocks(&meta), modified_ns(&meta));
+    let boundary = Boundary::new(root, probe);
+    let device = boundary.device(root, &meta);
     let walker = Walker {
-        device_of,
-        device: device_of(root, &meta),
+        boundary,
         cancel,
         progress,
         seen: Mutex::new(HashSet::new()),
         arena: Mutex::new(arena),
     };
     if meta.is_dir() {
-        let Some(top) = walker.scan(UsageTree::ROOT, root) else {
+        let Some(top) = walker.scan(UsageTree::ROOT, root, device) else {
             return Ok(UsageEnd::Cancelled);
         };
         let first_row = walker.publish_top(&top);
@@ -104,8 +106,16 @@ struct Scanned {
     markers: u32,
     /// The newest modified time among its entries.
     modified_ns: i64,
-    /// The subfolders, with the path of their task.
-    dirs: Vec<(NodeId, PathBuf)>,
+    /// The subfolders, with the path and device of their task.
+    dirs: Vec<Subfolder>,
+}
+
+/// A subfolder still to be read.
+#[derive(Debug)]
+struct Subfolder {
+    id: NodeId,
+    path: PathBuf,
+    device: u64,
 }
 
 /// A cleanup candidate while its subtree is still being walked: the folder's
@@ -163,8 +173,7 @@ struct Folder {
 }
 
 struct Walker<'a> {
-    device_of: DeviceOf,
-    device: u64,
+    boundary: Boundary,
     cancel: &'a AtomicBool,
     progress: &'a UsageProgress,
     /// The `(device, inode)` pairs already counted.
@@ -178,7 +187,7 @@ impl Walker<'_> {
     /// on rayon's global pool.
     fn walk_children(
         &self,
-        dirs: &[(NodeId, PathBuf)],
+        dirs: &[Subfolder],
         first_row: usize,
         root_markers: u32,
         root_reason: Option<Reclaim>,
@@ -188,9 +197,9 @@ impl Walker<'_> {
             .clamp(1, MAX_THREADS);
         let walk = || {
             rayon::scope(|scope| {
-                for (offset, (id, path)) in dirs.iter().enumerate() {
+                for (offset, subfolder) in dirs.iter().enumerate() {
                     let folder = Arc::new(Folder {
-                        id: *id,
+                        id: subfolder.id,
                         row: first_row.saturating_add(offset),
                         pending: AtomicUsize::new(1),
                         parent: None,
@@ -199,8 +208,8 @@ impl Walker<'_> {
                         inside: None,
                         own: OnceLock::new(),
                     });
-                    let path = path.clone();
-                    scope.spawn(move |scope| self.child(scope, folder, path));
+                    let (path, device) = (subfolder.path.clone(), subfolder.device);
+                    scope.spawn(move |scope| self.child(scope, folder, path, device));
                 }
             });
         };
@@ -214,8 +223,14 @@ impl Walker<'_> {
     }
 
     /// Reads one folder, publishes its totals, spawns its subfolders and lands.
-    fn child<'scope>(&'scope self, scope: &Scope<'scope>, folder: Arc<Folder>, path: PathBuf) {
-        if let Some(scanned) = self.scan(folder.id, &path) {
+    fn child<'scope>(
+        &'scope self,
+        scope: &Scope<'scope>,
+        folder: Arc<Folder>,
+        path: PathBuf,
+        device: u64,
+    ) {
+        if let Some(scanned) = self.scan(folder.id, &path, device) {
             self.progress
                 .add(folder.row, scanned.bytes, scanned.items, scanned.incomplete);
             let claim = self.claim_of(&folder, &path, &scanned);
@@ -227,9 +242,9 @@ impl Walker<'_> {
             folder
                 .pending
                 .fetch_add(scanned.dirs.len(), Ordering::AcqRel);
-            for (id, path) in scanned.dirs {
+            for subfolder in scanned.dirs {
                 let child = Arc::new(Folder {
-                    id,
+                    id: subfolder.id,
                     row: folder.row,
                     pending: AtomicUsize::new(1),
                     parent: Some(Arc::clone(&folder)),
@@ -238,7 +253,8 @@ impl Walker<'_> {
                     inside: claim.clone(),
                     own: OnceLock::new(),
                 });
-                scope.spawn(move |scope| self.child(scope, child, path));
+                scope
+                    .spawn(move |scope| self.child(scope, child, subfolder.path, subfolder.device));
             }
         }
         land(folder, self);
@@ -277,7 +293,7 @@ impl Walker<'_> {
     }
 
     /// Reads one folder and stores it in the arena. `None` when cancelled.
-    fn scan(&self, dir: NodeId, path: &Path) -> Option<Scanned> {
+    fn scan(&self, dir: NodeId, path: &Path, device: u64) -> Option<Scanned> {
         let entries = match std::fs::read_dir(path) {
             Ok(entries) => entries,
             Err(error) => {
@@ -294,6 +310,9 @@ impl Walker<'_> {
             ..FolderScan::default()
         };
         let mut scanned = Scanned::default();
+        // The device of each folder of `scan.dirs`, in the same order.
+        let mut devices = Vec::new();
+        let mut excluded = Vec::new();
         for entry in entries {
             if self.cancel.load(Ordering::Relaxed) {
                 return None;
@@ -310,8 +329,15 @@ impl Walker<'_> {
                     continue;
                 }
             };
-            if (self.device_of)(&entry_path, &meta) != self.device {
-                continue; // a mount below the folder belongs to another volume
+            let entry_device = self.boundary.device(&entry_path, &meta);
+            if let Some(reason) = self
+                .boundary
+                .excluded(&entry_path, &meta, entry_device, device)
+            {
+                if meta.is_dir() {
+                    excluded.push((name, reason));
+                }
+                continue;
             }
             let bytes = self.take_blocks(&meta);
             scanned.bytes = scanned.bytes.saturating_add(bytes);
@@ -320,6 +346,7 @@ impl Walker<'_> {
             let modified = modified_ns(&meta);
             scan.modified_ns = scan.modified_ns.max(modified);
             if meta.is_dir() {
+                devices.push(entry_device);
                 scan.dirs.push(ScanDir {
                     name,
                     path: entry_path,
@@ -341,7 +368,13 @@ impl Walker<'_> {
         scanned.markers = scan.markers;
         scanned.modified_ns = scan.modified_ns;
         let mut arena = self.arena.lock().unwrap_or_else(PoisonError::into_inner);
-        let dirs = arena.store_scan(dir, &mut scan);
+        let dirs = arena
+            .store_scan(dir, &mut scan)
+            .into_iter()
+            .zip(devices)
+            .map(|((id, path), device)| Subfolder { id, path, device })
+            .collect();
+        arena.exclude(dir, excluded);
         drop(arena);
         Some(Scanned { dirs, ..scanned })
     }
@@ -350,7 +383,7 @@ impl Walker<'_> {
     /// with the folder's own block already counted. Returns the index of the
     /// first folder row.
     fn publish_top(&self, top: &Scanned) -> usize {
-        let (rows, first_row, other_files, other_bytes, own) = {
+        let (rows, first_row, other_files, other_bytes, own, excluded) = {
             let arena = self.arena.lock().unwrap_or_else(PoisonError::into_inner);
             let mut rows: Vec<PartialRow> = arena
                 .files(UsageTree::ROOT)
@@ -365,8 +398,8 @@ impl Walker<'_> {
                 })
                 .collect();
             let first_row = rows.len();
-            for (id, _) in &top.dirs {
-                let (name, bytes) = match arena.node(*id) {
+            for subfolder in &top.dirs {
+                let (name, bytes) = match arena.node(subfolder.id) {
                     Some(node) => (arena.name(node.name()).to_owned(), node.own_bytes()),
                     None => (OsString::new(), 0),
                 };
@@ -383,7 +416,11 @@ impl Walker<'_> {
                 Some(node) => (node.other_count(), node.other_bytes(), node.own_bytes()),
                 None => (0, 0, 0),
             };
-            (rows, first_row, other_files, other_bytes, own)
+            let excluded = arena
+                .excluded(UsageTree::ROOT)
+                .map(|(name, reason)| (name.to_owned(), reason))
+                .collect();
+            (rows, first_row, other_files, other_bytes, own, excluded)
         };
         self.progress.begin(Partial {
             rows,
@@ -392,6 +429,7 @@ impl Walker<'_> {
             bytes: own.saturating_add(top.bytes),
             items: top.items,
             incomplete: top.incomplete,
+            excluded,
             ..Partial::default()
         });
         first_row

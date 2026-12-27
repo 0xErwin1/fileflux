@@ -22,8 +22,8 @@ use gpui::{Pixels, Point, ScrollStrategy, UniformListScrollHandle};
 
 use super::cleanup::{self, CleanupGroupRow};
 use super::list::{
-    ASK_NOTICE, Activation, ShownKind, ShownRow, Summary, flatten, free_space_note, item_path,
-    items_label, partial_row, share,
+    ASK_NOTICE, Activation, ShownKind, ShownRow, Summary, excluded_row, flatten, free_space_note,
+    item_path, items_label, partial_row, share,
 };
 use super::marks::{MarkedSummary, Marks, Projection, Volume};
 use super::panel::{self, Found};
@@ -671,6 +671,12 @@ impl UsageSession {
                     });
                     rows.sort_by_key(|row| std::cmp::Reverse(row.bytes));
                 }
+                rows.extend(
+                    partial
+                        .excluded
+                        .iter()
+                        .map(|(name, reason)| excluded_row(&self.shown, name, *reason, 0)),
+                );
                 rows
             }
             Phase::Ask | Phase::Failed(_) => Vec::new(),
@@ -689,14 +695,23 @@ impl UsageSession {
                 Activation::Drill(path.to_path_buf())
             };
         }
-        let is_file = path
-            .parent()
-            .and_then(|parent| tree.find(parent))
-            .is_some_and(|parent| {
-                tree.rows(parent)
-                    .iter()
-                    .any(|row| row.path == path && matches!(row.item, Item::File { .. }))
-            });
+        let Some(parent) = path.parent().and_then(|parent| tree.find(parent)) else {
+            return Activation::None;
+        };
+        // A folder the walk left out opens as an analysis of its own.
+        let name = path.file_name();
+        if tree
+            .excluded(parent)
+            .iter()
+            .any(|(excluded, _)| Some(*excluded) == name)
+        {
+            return Activation::Drill(path.to_path_buf());
+        }
+        let is_file = {
+            tree.rows(parent)
+                .iter()
+                .any(|row| row.path == path && matches!(row.item, Item::File { .. }))
+        };
         if is_file {
             Activation::Open(path.to_path_buf())
         } else {

@@ -3,8 +3,9 @@
 //! The accounting rules are the disk usage analyzer's (docs/roadmap.md):
 //! allocated blocks (`st_blocks * 512`), not the apparent size; each
 //! `(device, inode)` pair once, so hard links count once; symbolic links are
-//! never followed (a link counts its own blocks); the walk stays on the
-//! starting filesystem; a folder that cannot be read is skipped and flagged
+//! never followed (a link counts its own blocks); the walk enters no other
+//! filesystem and no btrfs snapshot (see [`crate::core::btrfs`]); a folder
+//! that cannot be read is skipped and flagged
 //! [`DiskUsage::incomplete`] instead of aborting. The walk is blocking, so
 //! callers run it off the UI thread; it checks a cancel flag per entry and
 //! publishes running totals through [`Progress`].
@@ -14,6 +15,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use super::btrfs::{Boundary, Probe};
 
 /// The totals of a walk, final or partial.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,21 +72,37 @@ impl Progress {
 /// itself cannot be inspected; everything below it degrades to
 /// [`DiskUsage::incomplete`].
 pub fn walk(root: &Path, cancel: &AtomicBool, progress: &Progress) -> io::Result<WalkEnd> {
-    let result = walk_tree(root, cancel, progress);
+    walk_with_probe(root, Probe::system(|_, meta| meta.dev()), cancel, progress)
+}
+
+/// [`walk`] against another view of the devices and mounts.
+pub(crate) fn walk_with_probe(
+    root: &Path,
+    probe: Probe,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> io::Result<WalkEnd> {
+    let result = walk_tree(root, probe, cancel, progress);
     progress.finished.store(true, Ordering::Release);
     result
 }
 
-fn walk_tree(root: &Path, cancel: &AtomicBool, progress: &Progress) -> io::Result<WalkEnd> {
+fn walk_tree(
+    root: &Path,
+    probe: Probe,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> io::Result<WalkEnd> {
     let root_meta = std::fs::symlink_metadata(root)?;
-    let device = root_meta.dev();
+    let boundary = Boundary::new(root, probe);
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     add_blocks(&root_meta, progress, &mut seen);
     if !root_meta.is_dir() {
         return Ok(WalkEnd::Done(progress.snapshot()));
     }
-    let mut pending: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
+    let device = boundary.device(root, &root_meta);
+    let mut pending: Vec<(PathBuf, u64)> = vec![(root.to_path_buf(), device)];
+    while let Some((dir, device)) = pending.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) => {
@@ -111,13 +130,17 @@ fn walk_tree(root: &Path, cancel: &AtomicBool, progress: &Progress) -> io::Resul
                 continue;
             };
             let (path, meta) = meta;
-            if meta.dev() != device {
-                continue; // a mount below the folder belongs to another volume
+            let entry_device = boundary.device(&path, &meta);
+            if boundary
+                .excluded(&path, &meta, entry_device, device)
+                .is_some()
+            {
+                continue;
             }
             add_blocks(&meta, progress, &mut seen);
             if meta.is_dir() {
                 progress.folders.fetch_add(1, Ordering::Relaxed);
-                pending.push(path);
+                pending.push((path, entry_device));
             } else {
                 progress.files.fetch_add(1, Ordering::Relaxed);
             }
