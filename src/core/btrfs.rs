@@ -1,5 +1,5 @@
-//! Which folders below a measured root count toward it, shared by the disk
-//! usage analyzer and the folder size.
+//! Which folders below a root count toward it, shared by the disk usage
+//! analyzer, the folder size and the search.
 //!
 //! An entry on the same device as its parent folder is always entered. Btrfs
 //! gives every subvolume a device of its own, so on a btrfs root an entry on
@@ -211,7 +211,7 @@ impl Boundary {
             return None;
         }
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        let point = self.canonical.join(relative);
+        let point = self.point(path);
         let inode = (self.probe.inode_of)(path, meta);
         let mount = mounted_at(&self.probe.mounts, &point);
         let read_only = mount.is_none()
@@ -226,12 +226,23 @@ impl Boundary {
                 inode,
                 mount,
                 read_only,
-                counted_elsewhere: self
-                    .counted
-                    .get(&device)
-                    .is_some_and(|counted| *counted != point),
+                counted_elsewhere: self.counted_elsewhere(path, device),
             },
         )
+    }
+
+    /// Whether the subvolume on `device` is counted at a path other than
+    /// `path`.
+    pub(crate) fn counted_elsewhere(&self, path: &Path, device: u64) -> bool {
+        self.counted
+            .get(&device)
+            .is_some_and(|counted| *counted != self.point(path))
+    }
+
+    /// `path` as the mount table names it.
+    fn point(&self, path: &Path) -> PathBuf {
+        self.canonical
+            .join(path.strip_prefix(&self.root).unwrap_or(path))
     }
 }
 

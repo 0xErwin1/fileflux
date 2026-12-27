@@ -100,6 +100,8 @@ pub(crate) struct SearchStatus {
     pub(crate) stopped: bool,
     /// Folders the walk could not read.
     pub(crate) unreadable_dirs: usize,
+    /// Folders on another drive or in a snapshot the walk left out.
+    pub(crate) excluded_dirs: usize,
     /// A new walk is running over results that are still shown: its first
     /// batch replaces them (after a file operation or a filter change, so
     /// the list does not flash empty).
@@ -1129,6 +1131,7 @@ impl ExplorerState {
             capped: summary.capped,
             stopped: summary.cancelled,
             unreadable_dirs: summary.unreadable_dirs,
+            excluded_dirs: summary.excluded_dirs,
             replacing: false,
         };
         self.selected = retain_existing(&self.selected, &self.listing.entries);
@@ -4056,6 +4059,7 @@ mod tests {
             capped: true,
             cancelled: false,
             unreadable_dirs: 2,
+            excluded_dirs: 3,
         };
         assert!(state.finish_search(run.generation, summary));
         assert_eq!(
@@ -4065,6 +4069,7 @@ mod tests {
                 capped: true,
                 stopped: false,
                 unreadable_dirs: 2,
+                excluded_dirs: 3,
                 replacing: false,
             }
         );

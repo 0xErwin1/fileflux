@@ -884,7 +884,7 @@ fn search_empty_state(
     } else {
         (
             format!("No files named \u{201c}{query}\u{201d}"),
-            "The search covers this folder and its subfolders, skips hidden files while they are hidden and never follows links or other drives.",
+            "The search covers this folder and its subfolders, skips hidden files while they are hidden and never enters links, other drives or snapshots.",
         )
     };
     div()

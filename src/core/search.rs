@@ -7,8 +7,10 @@
 //! file also match by one of its lines (see [`super::search_match`]). It never changes
 //! anything on disk and never follows a symlinked folder (a link is a result
 //! when its own name matches, but nothing is searched through it), so a link
-//! loop cannot trap it. By default it also stays on the root's device and
-//! skips what the listing hides, so a search finds what browsing shows.
+//! loop cannot trap it. By default it enters what disk usage counts (see
+//! [`super::btrfs`]): the root's filesystem and its btrfs subvolumes, not
+//! other drives, virtual filesystems or snapshots. It also skips what the
+//! listing hides.
 //!
 //! The walk is blocking and meant for a thread of its own: it checks a
 //! cancel flag before every entry, hands matches over in batches (a full
@@ -24,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Entry;
+use super::btrfs::{Boundary, Excluded, Probe};
 use super::fs::{build_entry, read_hidden_names};
 use super::ops::is_transfer_temp;
 pub use super::search_match::QueryOptions;
@@ -58,7 +61,8 @@ pub struct SearchOptions {
     /// Skip dotfiles and the names a folder's `.hidden` file lists, and do
     /// not enter them: the rule of the folder listing.
     pub hide_hidden: bool,
-    /// Enter folders on other devices (mount points still match by name).
+    /// Enter every folder: other drives, virtual filesystems and snapshots
+    /// too. Otherwise they only match by name.
     pub cross_devices: bool,
     /// Stop after this many matches.
     pub cap: usize,
@@ -67,7 +71,7 @@ pub struct SearchOptions {
 }
 
 impl SearchOptions {
-    /// Hidden entries skipped, the root's device only, [`MAX_RESULTS`]
+    /// Hidden entries skipped, the root's filesystem only, [`MAX_RESULTS`]
     /// matches in batches of [`BATCH_SIZE`].
     #[must_use]
     pub fn new(query: impl Into<String>) -> Self {
@@ -94,6 +98,9 @@ pub struct SearchSummary {
     /// Folders that could not be read (permissions, vanished): counted, the
     /// search goes on.
     pub unreadable_dirs: usize,
+    /// Folders on another drive or in a snapshot, met and left out. Virtual
+    /// filesystems are not counted.
+    pub excluded_dirs: usize,
 }
 
 /// Searches `root` and its subfolders for [`SearchOptions::query`], handing
@@ -116,13 +123,23 @@ pub fn search_with_device(
     cancel: &AtomicBool,
     emit: impl FnMut(Vec<Entry>),
 ) -> SearchSummary {
+    search_with_probe(root, options, Probe::system(device_of), cancel, emit)
+}
+
+/// [`search`] against another view of the devices and mounts.
+fn search_with_probe(
+    root: &Path,
+    options: &SearchOptions,
+    probe: Probe,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Vec<Entry>),
+) -> SearchSummary {
     // An invalid pattern runs nothing; the caller reports the error.
     let matcher =
         Matcher::new(&options.query, options.query_options).unwrap_or_else(|_| Matcher::nothing());
     let mut walk = Walk {
         matcher,
         options,
-        device_of,
         cancel,
         emit,
         batch: Vec::new(),
@@ -131,7 +148,7 @@ pub fn search_with_device(
         summary: SearchSummary::default(),
     };
     if !walk.matcher.is_empty() {
-        walk.run(root);
+        walk.run(root, probe);
     }
     walk.flush();
     walk.summary
@@ -146,7 +163,6 @@ enum Stop {
 struct Walk<'a, F: FnMut(Vec<Entry>)> {
     matcher: Matcher,
     options: &'a SearchOptions,
-    device_of: DeviceOf,
     cancel: &'a AtomicBool,
     emit: F,
     batch: Vec<Entry>,
@@ -156,22 +172,18 @@ struct Walk<'a, F: FnMut(Vec<Entry>)> {
 }
 
 impl<F: FnMut(Vec<Entry>)> Walk<'_, F> {
-    fn run(&mut self, root: &Path) {
-        let root_device = match fs::metadata(root) {
-            Ok(meta) => (self.device_of)(root, &meta),
-            Err(_) => {
-                self.summary.unreadable_dirs += 1;
-                return;
-            }
+    fn run(&mut self, root: &Path, probe: Probe) {
+        let Ok(meta) = fs::metadata(root) else {
+            self.summary.unreadable_dirs += 1;
+            return;
         };
-        let mut queue = VecDeque::from([root.to_path_buf()]);
+        let boundary = Boundary::new(root, probe);
+        let device = boundary.device(root, &meta);
+        let mut queue = VecDeque::from([(root.to_path_buf(), device)]);
         // A folder is read once, even when a bind mount shows it twice.
-        let mut seen: HashSet<(u64, u64)> = HashSet::new();
-        if let Ok(meta) = fs::metadata(root) {
-            seen.insert((meta.dev(), meta.ino()));
-        }
-        while let Some(dir) = queue.pop_front() {
-            if let Err(stop) = self.visit(&dir, root_device, &mut queue, &mut seen) {
+        let mut seen = HashSet::from([(meta.dev(), meta.ino())]);
+        while let Some((dir, device)) = queue.pop_front() {
+            if let Err(stop) = self.visit(&dir, device, &boundary, &mut queue, &mut seen) {
                 match stop {
                     Stop::Cancelled => self.summary.cancelled = true,
                     Stop::Capped => self.summary.capped = true,
@@ -185,8 +197,9 @@ impl<F: FnMut(Vec<Entry>)> Walk<'_, F> {
     fn visit(
         &mut self,
         dir: &Path,
-        root_device: u64,
-        queue: &mut VecDeque<PathBuf>,
+        dir_device: u64,
+        boundary: &Boundary,
+        queue: &mut VecDeque<(PathBuf, u64)>,
         seen: &mut HashSet<(u64, u64)>,
     ) -> Result<(), Stop> {
         self.tick()?;
@@ -249,11 +262,25 @@ impl<F: FnMut(Vec<Entry>)> Walk<'_, F> {
                 self.matched(item)?;
             }
             if let Some((path, meta)) = folder {
-                let same_device = (self.device_of)(&path, &meta) == root_device;
-                if (self.options.cross_devices || same_device)
-                    && seen.insert((meta.dev(), meta.ino()))
-                {
-                    queue.push_back(path);
+                let device = boundary.device(&path, &meta);
+                let excluded = if self.options.cross_devices {
+                    None
+                } else {
+                    boundary.excluded(&path, &meta, device, dir_device)
+                };
+                match excluded {
+                    None => {
+                        if seen.insert((meta.dev(), meta.ino())) {
+                            queue.push_back((path, device));
+                        }
+                    }
+                    Some(Excluded::OtherDrive | Excluded::Snapshot) => {
+                        // A second view of a searched subvolume is no loss.
+                        if !boundary.counted_elsewhere(&path, device) {
+                            self.summary.excluded_dirs += 1;
+                        }
+                    }
+                    Some(Excluded::System) => {}
                 }
             }
         }
@@ -300,5 +327,197 @@ impl<F: FnMut(Vec<Entry>)> Walk<'_, F> {
         let batch = std::mem::take(&mut self.batch);
         self.summary.found += batch.len();
         (self.emit)(batch);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::symlink;
+
+    use super::super::places::MountInfo;
+    use super::*;
+
+    const VOLUME: (u32, u32) = (0, 39);
+
+    /// The fake filesystem a folder starts, by its name.
+    fn filesystem(name: &std::ffi::OsStr) -> Option<u64> {
+        [
+            "home_hit",
+            "@home",
+            "srv_hit",
+            "monday_hit",
+            "drive_hit",
+            "proc_hit",
+        ]
+        .iter()
+        .position(|known| name == *known)
+        // `@home` is a second view of `home_hit`: the same device.
+        .map(|index| if index == 1 { 1 } else { index as u64 + 1 })
+    }
+
+    fn fake_device(path: &Path, meta: &Metadata) -> u64 {
+        let offset = path
+            .components()
+            .rev()
+            .find_map(|part| filesystem(part.as_os_str()));
+        meta.dev() + offset.unwrap_or(0)
+    }
+
+    fn fake_inode(path: &Path, meta: &Metadata) -> u64 {
+        match path.file_name().and_then(filesystem) {
+            Some(1..=4) => 256,
+            _ => meta.ino(),
+        }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        /// A btrfs root with a mounted and a nested subvolume, a second view
+        /// of the mounted one, a snapshot, another drive and `proc`.
+        fn new(tag: &str) -> std::io::Result<Self> {
+            let dir = std::env::temp_dir().join(format!(
+                "fileflux-search-boundary-{tag}-{}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir)?;
+            let scratch = Self(fs::canonicalize(dir)?);
+            for folder in [
+                "home_hit",
+                "home_hit/deep",
+                "top/@home",
+                "srv_hit",
+                "monday_hit",
+                "drive_hit",
+                "proc_hit",
+            ] {
+                let folder = scratch.root().join(folder);
+                fs::create_dir_all(&folder)?;
+                fs::write(folder.join("inside_hit"), b"x")?;
+            }
+            Ok(scratch)
+        }
+
+        fn root(&self) -> PathBuf {
+            self.0.join("root")
+        }
+
+        fn probe(&self) -> Probe {
+            let mount = |point: PathBuf, fs_type: &str, device| MountInfo {
+                point,
+                device,
+                fs_type: fs_type.into(),
+                source: "/dev/fake".into(),
+                read_only: false,
+            };
+            Probe {
+                device_of: fake_device,
+                inode_of: fake_inode,
+                read_only: |path| path.ends_with("monday_hit"),
+                mounts: vec![
+                    mount("/".into(), "btrfs", VOLUME),
+                    mount(self.root().join("home_hit"), "btrfs", VOLUME),
+                    mount(self.root().join("drive_hit"), "vfat", (8, 1)),
+                    mount(self.root().join("proc_hit"), "proc", (0, 5)),
+                ],
+            }
+        }
+
+        fn search(&self, root: &Path, cross_devices: bool) -> (BTreeSet<String>, SearchSummary) {
+            let mut options = SearchOptions::new("hit");
+            options.cross_devices = cross_devices;
+            let mut found = BTreeSet::new();
+            let summary = search_with_probe(
+                root,
+                &options,
+                self.probe(),
+                &AtomicBool::new(false),
+                |batch| {
+                    found.extend(batch.into_iter().filter_map(|entry| {
+                        let relative = entry.path.strip_prefix(root).ok()?;
+                        Some(relative.to_string_lossy().into_owned())
+                    }));
+                },
+            );
+            (found, summary)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    #[test]
+    fn subvolumes_of_the_root_filesystem_are_searched() -> std::io::Result<()> {
+        let scratch = Scratch::new("subvolumes")?;
+        let (found, _) = scratch.search(&scratch.root(), false);
+        for path in [
+            "home_hit/inside_hit",
+            "home_hit/deep/inside_hit",
+            "srv_hit/inside_hit",
+        ] {
+            assert!(found.contains(path), "{path} in {found:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn other_drives_and_snapshots_match_by_name_and_are_counted() -> std::io::Result<()> {
+        let scratch = Scratch::new("excluded")?;
+        let (found, summary) = scratch.search(&scratch.root(), false);
+        for folder in ["drive_hit", "monday_hit"] {
+            assert!(found.contains(folder), "{folder} matches by name");
+            assert!(!found.contains(&format!("{folder}/inside_hit")), "{folder}");
+        }
+        assert_eq!(summary.excluded_dirs, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_virtual_filesystem_is_neither_entered_nor_counted() -> std::io::Result<()> {
+        let scratch = Scratch::new("virtual")?;
+        fs::remove_dir_all(scratch.root().join("drive_hit"))?;
+        fs::remove_dir_all(scratch.root().join("monday_hit"))?;
+        let (found, summary) = scratch.search(&scratch.root(), false);
+        assert!(found.contains("proc_hit"));
+        assert!(!found.contains("proc_hit/inside_hit"));
+        assert_eq!(summary.excluded_dirs, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_subvolume_visible_twice_is_searched_once_and_not_counted() -> std::io::Result<()> {
+        let scratch = Scratch::new("twice")?;
+        let (found, summary) = scratch.search(&scratch.root(), false);
+        assert!(found.contains("home_hit/inside_hit"));
+        assert!(!found.contains("top/@home/inside_hit"), "{found:?}");
+        assert_eq!(summary.excluded_dirs, 2, "the drive and the snapshot only");
+        Ok(())
+    }
+
+    #[test]
+    fn cross_devices_enters_everything_and_counts_nothing() -> std::io::Result<()> {
+        let scratch = Scratch::new("cross")?;
+        let (found, summary) = scratch.search(&scratch.root(), true);
+        for folder in ["top/@home", "monday_hit", "drive_hit", "proc_hit"] {
+            assert!(found.contains(&format!("{folder}/inside_hit")), "{folder}");
+        }
+        assert_eq!(summary.excluded_dirs, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_symlinked_root_is_searched_like_the_folder_it_names() -> std::io::Result<()> {
+        let scratch = Scratch::new("rootlink")?;
+        let link = scratch.0.join("link");
+        symlink(scratch.root(), &link)?;
+        let through_link = scratch.search(&link, false);
+        assert_eq!(through_link, scratch.search(&scratch.root(), false));
+        assert!(through_link.0.contains("home_hit/inside_hit"));
+        Ok(())
     }
 }

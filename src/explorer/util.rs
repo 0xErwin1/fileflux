@@ -261,7 +261,8 @@ pub(crate) fn status_label(
 /// while the walk runs, `"12 found"` when it is done, `"10,000 found
 /// (stopped at 10,000)"` at the cap, `"12 found · stopped"` after Escape;
 /// `"3 of 12 found"` while filters narrow the results. Folders that could not
-/// be read are said once the walk is over.
+/// be read, or were on another drive or in a snapshot, are said once the walk
+/// is over.
 pub(crate) fn search_status_label(
     found: usize,
     shown: Option<usize>,
@@ -290,6 +291,15 @@ pub(crate) fn search_status_label(
             match status.unreadable_dirs {
                 1 => "1 folder could not be read".to_owned(),
                 many => format!("{many} folders could not be read"),
+            }
+        ));
+    }
+    if status.excluded_dirs > 0 {
+        text.push_str(&format!(
+            " \u{b7} {}",
+            match status.excluded_dirs {
+                1 => "1 folder on another drive or snapshot not searched".to_owned(),
+                many => format!("{many} folders on other drives or snapshots not searched"),
             }
         ));
     }
@@ -614,6 +624,19 @@ mod tests {
         assert_eq!(
             search_status_label(0, None, &one),
             "0 found \u{b7} 1 folder could not be read"
+        );
+        let excluded = |excluded_dirs, unreadable_dirs| SearchStatus {
+            excluded_dirs,
+            unreadable_dirs,
+            ..SearchStatus::default()
+        };
+        assert_eq!(
+            search_status_label(0, None, &excluded(1, 0)),
+            "0 found \u{b7} 1 folder on another drive or snapshot not searched"
+        );
+        assert_eq!(
+            search_status_label(5, None, &excluded(3, 1)),
+            "5 found \u{b7} 1 folder could not be read \u{b7} 3 folders on other drives or snapshots not searched"
         );
     }
 

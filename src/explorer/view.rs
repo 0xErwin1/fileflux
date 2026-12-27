@@ -4790,7 +4790,7 @@ impl Explorer {
         let text = if let Location::Search { root, query } = self.tab().state.current() {
             let unreadable = self.tab().state.search_status().unreadable_dirs;
             Some(format!(
-                "Names containing \u{201c}{query}\u{201d} in {} and its subfolders, shallowest first. Links and other drives are not entered{}. Open containing folder shows where a result lives.",
+                "Names containing \u{201c}{query}\u{201d} in {} and its subfolders, shallowest first. Links, other drives and snapshots are not entered{}. Open containing folder shows where a result lives.",
                 root.to_string_lossy(),
                 if unreadable > 0 {
                     "; some folders could not be read"
