@@ -3061,6 +3061,12 @@ impl Explorer {
         if cx.stop_active_drag(window) {
             return;
         }
+        // Escape closes the Cleanup review, like its Cancel, and never acts on
+        // the view behind it.
+        if self.usage().is_some_and(|session| session.review) {
+            self.usage_close_review(cx);
+            return;
+        }
         // Escape during a rubber band restores the selection it started from.
         if self.cancel_rubber_band(cx) {
             return;

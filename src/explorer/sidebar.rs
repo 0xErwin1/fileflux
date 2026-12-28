@@ -330,6 +330,9 @@ fn section_header(
                 .right(px(38.0))
                 .flex()
                 .items_center()
+                // The button lies over the header's toggle: without this its
+                // click would fold the section too.
+                .occlude()
                 .child(button)
         }))
 }

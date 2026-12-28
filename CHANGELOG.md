@@ -101,6 +101,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Escape closes the disk usage **Cleanup** review, as its header says, instead of doing nothing or going up a folder behind it.
+- The **+** of the sidebar's Network section no longer folds the section when it opens Connect to Server.
 - Searching in subfolders no longer skips btrfs subvolumes without a word: a search from `/` now looks in `/home`, `/srv`, `/tmp` and the other subvolumes of the same filesystem, each once. Snapshots, other drives and virtual filesystems are still not entered, and the status bar says how many folders on other drives or snapshots were not searched.
 - Menus and dropdown lists: the border now follows the cut corners instead of breaking off at them (Bolt's `floating_frame`).
 - Disk usage and the folder's size on disk no longer drop btrfs subvolumes without a word: analysing `/` now counts `/home`, `/srv`, `/tmp` and the other subvolumes of the same filesystem, each once. Snapshots (read-only subvolumes, and those under `.snapshots` or `timeshift-btrfs`) are still left out, as are other drives and virtual filesystems, and the disk usage view now lists what it left out and why. A writable snapshot elsewhere counts its shared blocks again.
