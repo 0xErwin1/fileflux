@@ -2092,10 +2092,10 @@ pub(crate) fn with_admin_row(mut rows: Vec<MenuRow>, offered: bool) -> Vec<MenuR
         .unwrap_or(rows.len());
     rows.insert(
         at,
-        MenuRow::Item(MenuItemSpec::new(
-            MenuCommand::OpenAsAdmin,
-            "Open as Administrator",
-        )),
+        MenuRow::Item(MenuItemSpec {
+            shortcut: Some("Ctrl+Shift+R"),
+            ..MenuItemSpec::new(MenuCommand::OpenAsAdmin, "Open as Administrator")
+        }),
     );
     rows
 }

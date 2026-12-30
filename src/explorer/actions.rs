@@ -2828,8 +2828,11 @@ impl Explorer {
     /// notice. Looking for the programs and starting pkexec happen off the
     /// UI thread; the polkit dialog is pkexec's own. A dismissed dialog or a
     /// missing pkexec only leaves a notice.
-    fn open_as_admin(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn open_as_admin(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         use fileflux::core::admin;
+        if fileflux::core::owner_helper::is_root() {
+            return;
+        }
         let folder = match folder {
             Some(folder) => Location::Directory(folder),
             None => self.tab().state.current().clone(),

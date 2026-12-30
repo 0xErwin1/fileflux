@@ -7,10 +7,12 @@ mod theme;
 mod ui_automation;
 mod viewer;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fileflux::cli::{self, CliError, Command, Target};
+use fileflux::core::child;
 use fileflux::core::{admin, owner_helper};
 use fileflux::dbus;
 
@@ -30,7 +32,16 @@ fn main() -> ExitCode {
             target,
             forward,
             new_instance,
+            inherited,
         }) => {
+            // A root instance opens with the invoking user's HOME and XDG
+            // directories, so its settings, favorites, session and Trash
+            // are the user's and not root's own. An environment cannot
+            // change in place (the crate denies `unsafe`), so this may
+            // replace the process once more before the window opens.
+            if let Some(code) = reexec_with_inherited_env(&inherited) {
+                return code;
+            }
             gui::init_logging();
             // Only the explorer is a single instance; a viewer launch stays
             // its own process, as before.
@@ -71,13 +82,76 @@ enum Launch {
         forward: Vec<PathBuf>,
         /// `--new-instance`: never forward to or claim the running one.
         new_instance: bool,
+        /// Each `--inherit-env NAME=VALUE`: the invoking user's directories
+        /// a root instance is opened with.
+        inherited: Vec<(String, OsString)>,
     },
     /// Help or version was printed; no window opens.
     Done,
 }
 
+/// As root, applies the invoking user's directories before the window
+/// opens. The entries that differ from this process's environment are
+/// handed to a re-run of this executable, with the same command line, and
+/// this process ends with the re-run's exit code. The re-run keeps the
+/// `--inherit-env` pairs, sees its environment already matching them and
+/// does not re-run again — so a carried value (a custom `HOME`, say) is
+/// never replaced by the one `/etc/passwd` names. A terminal launch
+/// (`sudo fileflux`, `pkexec fileflux`) carries no pairs: the invoking
+/// user's home comes from `PKEXEC_UID` or `SUDO_UID` through `/etc/passwd`.
+/// `None` means no change was needed — or the re-run could not start, and
+/// a warning was printed — and the window opens with the environment this
+/// process already has.
+fn reexec_with_inherited_env(inherited: &[(String, OsString)]) -> Option<ExitCode> {
+    if !owner_helper::is_root() {
+        return None;
+    }
+    // Reading passwd may fail on an odd system: then only carried entries
+    // are applied.
+    let passwd = std::fs::read_to_string("/etc/passwd").ok();
+    let changes =
+        admin::root_env_changes(inherited, |name| std::env::var_os(name), passwd.as_deref());
+    if changes.is_empty() {
+        return None;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("fileflux: could not find the running executable to re-run it");
+        return None;
+    };
+    let mut rerun = child::command(exe);
+    rerun.args(std::env::args_os().skip(1));
+    for (name, value) in &changes {
+        rerun.env(name, value);
+    }
+    let mut rerun = match rerun.spawn() {
+        Ok(rerun) => rerun,
+        Err(error) => {
+            eprintln!(
+                "fileflux: could not re-run with the invoking user's directories, \
+                 opening with the current environment instead: {error}"
+            );
+            return None;
+        }
+    };
+    match rerun.wait() {
+        Ok(status) => Some(ExitCode::from(
+            status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or(1),
+        )),
+        Err(error) => {
+            eprintln!(
+                "fileflux: could not wait for the re-run with the invoking \
+                 user's directories: {error}"
+            );
+            None
+        }
+    }
+}
+
 fn launch() -> Result<Launch, CliError> {
-    let (command, new_instance) = cli::parse_with_flags(std::env::args_os().skip(1))?;
+    let (command, flags) = cli::parse_invocation(std::env::args_os().skip(1))?;
     match command {
         Command::Help => {
             print!("{}", cli::USAGE);
@@ -102,7 +176,8 @@ fn launch() -> Result<Launch, CliError> {
             Ok(Launch::Window {
                 target: resolved.target,
                 forward,
-                new_instance,
+                new_instance: flags.new_instance,
+                inherited: flags.inherited,
             })
         }
     }

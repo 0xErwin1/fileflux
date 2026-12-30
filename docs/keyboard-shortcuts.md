@@ -24,6 +24,7 @@ Every key the explorer and the image viewer bind. Shortcuts also appear in toolb
 | Alt+← / Alt+→ | Back / Forward | The mouse's back and forward buttons do the same over a pane |
 | Alt+↑ | Up one folder | |
 | Ctrl+R | Refresh (also in the toolbar `⋯` menu) | |
+| Ctrl+Shift+R | Open as Administrator | Opens a separate root window on the shown folder through polkit; ignored inside a root window and refused in the Trash, Recent, search results and FUSE mounts |
 | Ctrl+I | Toggle the details panel | Same as Properties and the panel's × button, also in the toolbar `⋯` menu |
 | Ctrl+= / Ctrl++ | Zoom in | One icon size larger in the view that is shown (grid: small, medium, large, larger; list and compact: small, medium, large); `Ctrl+Shift+=` is the same chord on layouts where `+` is typed with Shift. Stops at the largest; see [Icon size](user-guide.md#icon-size) |
 | Ctrl+- | Zoom out | One size smaller; stops at the smallest |

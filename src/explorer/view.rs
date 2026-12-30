@@ -135,6 +135,9 @@ actions!(
         UsageUp,
         /// Re-reads the current location from the filesystem.
         Reload,
+        /// Opens the shown folder as administrator in a separate root
+        /// instance (Ctrl+Shift+R).
+        OpenAsAdmin,
         /// Shows or hides the details panel.
         ToggleInspector,
         /// Hides or shows the sidebar, like its hamburger button (Ctrl+B).
@@ -316,6 +319,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", TrashSelected, operations),
         KeyBinding::new("shift-delete", DeleteSelected, operations),
         KeyBinding::new("ctrl-shift-n", NewFolder, operations),
+        KeyBinding::new("ctrl-shift-r", OpenAsAdmin, operations),
         KeyBinding::new("ctrl-z", UndoLast, operations),
         KeyBinding::new("ctrl-shift-c", CopyPathSelected, operations),
         KeyBinding::new("ctrl-c", CopyEntries, operations),
@@ -4313,6 +4317,9 @@ impl Render for Explorer {
             .on_action(cx.listener(|this, _: &Reload, window, cx| {
                 let current = this.tab().state.current().clone();
                 this.navigate(Transition::Visit(current), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenAsAdmin, _window, cx| {
+                this.open_as_admin(None, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleInspector, _window, cx| {
                 this.toggle_inspector(cx);

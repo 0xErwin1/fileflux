@@ -7,11 +7,12 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use fileflux::cli::{self, Command};
+use fileflux::cli::{self, CliError, Command, Flags, INHERIT_ENV_FLAG, INHERITED_ENV_NAMES};
 use fileflux::core::Location;
 use fileflux::core::admin::{
     self, BANNER, Launch, LaunchError, NEW_INSTANCE_FLAG, Refusal, claims_session_name,
-    exit_notice, launcher_of, policy_allows, policy_candidates, refusal, row_offered, window_title,
+    env_changes, exit_notice, home_in_passwd, inherited_env, invoking_home, launcher_of,
+    policy_allows, policy_candidates, refusal, root_env_changes, row_offered, window_title,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -28,6 +29,7 @@ fn launch(policy_installed: bool, display: Option<&str>, xauthority: Option<&str
         policy_installed,
         display: display.map(os),
         xauthority: xauthority.map(os),
+        inherited: Vec::new(),
     }
 }
 
@@ -259,6 +261,259 @@ fn new_instance_is_a_flag_not_a_path() -> TestResult {
     assert!(!new_instance);
     assert_eq!(command, Command::Open(vec![PathBuf::from("/srv")]));
     assert!(cli::USAGE.contains(NEW_INSTANCE_FLAG));
+    // The inherited-environment option is documented too, with every name
+    // it accepts.
+    assert!(cli::USAGE.contains(INHERIT_ENV_FLAG));
+    for name in INHERITED_ENV_NAMES {
+        assert!(cli::USAGE.contains(name), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn both_launch_paths_carry_the_inherited_directories_before_the_separator() -> TestResult {
+    let mut policy = launch(true, Some(":0"), None);
+    policy.inherited = vec![
+        ("HOME".to_owned(), os("/home/u")),
+        ("XDG_CONFIG_HOME".to_owned(), os("/home/u/.config")),
+    ];
+    assert_eq!(
+        policy.argv(Path::new("/srv"))?,
+        [
+            "/usr/bin/pkexec",
+            "/opt/ff/bin/fileflux",
+            "--new-instance",
+            "--inherit-env",
+            "HOME=/home/u",
+            "--inherit-env",
+            "XDG_CONFIG_HOME=/home/u/.config",
+            "--",
+            "/srv"
+        ]
+        .map(os)
+    );
+    let mut fallback = launch(false, Some(":0"), Some("/x"));
+    fallback.inherited = policy.inherited.clone();
+    assert_eq!(
+        fallback.argv(Path::new("/srv"))?,
+        [
+            "/usr/bin/pkexec",
+            "/usr/bin/env",
+            "DISPLAY=:0",
+            "XAUTHORITY=/x",
+            "/opt/ff/bin/fileflux",
+            "--new-instance",
+            "--inherit-env",
+            "HOME=/home/u",
+            "--inherit-env",
+            "XDG_CONFIG_HOME=/home/u/.config",
+            "--",
+            "/srv"
+        ]
+        .map(os)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_carried_directories_parse_back_from_the_command_line() -> TestResult {
+    let mut policy = launch(true, None, None);
+    policy.inherited = vec![
+        ("HOME".to_owned(), os("/home/u")),
+        ("XDG_CACHE_HOME".to_owned(), os("/home/u/.cache")),
+    ];
+    let argv = policy.argv(Path::new("/srv/my docs"))?;
+    let (command, flags) = cli::parse_invocation(argv.iter().skip(2).cloned())?;
+    assert_eq!(command, Command::Open(vec![PathBuf::from("/srv/my docs")]));
+    assert!(flags.new_instance);
+    assert_eq!(flags.inherited, policy.inherited);
+    Ok(())
+}
+
+#[test]
+fn inherited_env_keeps_the_fixed_order_and_skips_empty_values() {
+    let vars = |name: &str| match name {
+        "XDG_CACHE_HOME" => Some(os("")),
+        "HOME" => Some(os("/home/u")),
+        "XDG_CONFIG_HOME" => Some(os("/home/u/.config")),
+        _ => None,
+    };
+    assert_eq!(
+        inherited_env(vars),
+        vec![
+            ("HOME".to_owned(), os("/home/u")),
+            ("XDG_CONFIG_HOME".to_owned(), os("/home/u/.config")),
+        ]
+    );
+    // Nothing set in the environment carries nothing over.
+    assert_eq!(inherited_env(|_| None), Vec::new());
+}
+
+#[test]
+fn env_changes_reports_only_what_the_process_environment_differs_in() {
+    let current = |name: &str| match name {
+        "HOME" => Some(os("/root")),
+        "XDG_CONFIG_HOME" => Some(os("/home/u/.config")),
+        _ => None,
+    };
+    let inherited = vec![
+        ("HOME".to_owned(), os("/home/u")),
+        ("XDG_CONFIG_HOME".to_owned(), os("/home/u/.config")),
+        ("XDG_STATE_HOME".to_owned(), os("/home/u/.local/state")),
+    ];
+    // A different value and an unset variable are changes; an equal value
+    // is not.
+    assert_eq!(
+        env_changes(&inherited, current),
+        vec![
+            ("HOME".to_owned(), os("/home/u")),
+            ("XDG_STATE_HOME".to_owned(), os("/home/u/.local/state")),
+        ]
+    );
+    let same = |name: &str| match name {
+        "HOME" => Some(os("/home/u")),
+        "XDG_CONFIG_HOME" => Some(os("/home/u/.config")),
+        "XDG_STATE_HOME" => Some(os("/home/u/.local/state")),
+        _ => None,
+    };
+    assert_eq!(env_changes(&inherited, same), Vec::new());
+}
+
+#[test]
+fn root_env_changes_keeps_a_carried_home_over_the_one_passwd_names() {
+    let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                  u:x:1000:1000:U:/home/u:/bin/bash\n";
+    // pkexec kept HOME=/root but the launcher carried the user's custom one:
+    // the carried value is what gets set, once.
+    let carried = vec![("HOME".to_owned(), os("/srv/custom-home"))];
+    let pkexec = |name: &str| match name {
+        "HOME" => Some(os("/root")),
+        "PKEXEC_UID" => Some(os("1000")),
+        _ => None,
+    };
+    assert_eq!(
+        root_env_changes(&carried, pkexec, Some(passwd)),
+        vec![("HOME".to_owned(), os("/srv/custom-home"))]
+    );
+    // The re-run sees the carried value already in its environment: no
+    // further change, so passwd's home never replaces it.
+    let rerun = |name: &str| match name {
+        "HOME" => Some(os("/srv/custom-home")),
+        "PKEXEC_UID" => Some(os("1000")),
+        _ => None,
+    };
+    assert_eq!(root_env_changes(&carried, rerun, Some(passwd)), Vec::new());
+    // A terminal launch carries nothing: the invoking user's home comes
+    // from passwd.
+    let sudo = |name: &str| match name {
+        "HOME" => Some(os("/root")),
+        "SUDO_UID" => Some(os("1000")),
+        _ => None,
+    };
+    assert_eq!(
+        root_env_changes(&[], sudo, Some(passwd)),
+        vec![("HOME".to_owned(), os("/home/u"))]
+    );
+    // No passwd to read or no elevation uid: nothing to change.
+    let plain_root = |name: &str| (name == "HOME").then(|| os("/root"));
+    assert_eq!(root_env_changes(&[], plain_root, Some(passwd)), Vec::new());
+    assert_eq!(root_env_changes(&[], sudo, None), Vec::new());
+}
+
+#[test]
+fn invoking_home_reads_the_elevating_uid_from_passwd() {
+    let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                  u:x:1000:1000:U:/home/u:/bin/bash\n\
+                  other:x:1234:1234:Other:/home/other:/bin/sh\n\
+                  svc:x:998:998:::/usr/sbin/nologin\n";
+    // pkexec's uid wins over sudo's.
+    let both = |name: &str| match name {
+        "PKEXEC_UID" => Some(os("1234")),
+        "SUDO_UID" => Some(os("1000")),
+        _ => None,
+    };
+    assert_eq!(
+        invoking_home(both, passwd),
+        Some(("HOME".to_owned(), os("/home/other")))
+    );
+    let sudo = |name: &str| (name == "SUDO_UID").then(|| os("1000"));
+    assert_eq!(
+        invoking_home(sudo, passwd),
+        Some(("HOME".to_owned(), os("/home/u")))
+    );
+    // No elevation uid recorded, a non-numeric one, a uid passwd does not
+    // know, or an empty home field: no home to inherit.
+    assert_eq!(invoking_home(|_| None, passwd), None);
+    let malformed = |name: &str| (name == "PKEXEC_UID").then(|| os("admin"));
+    assert_eq!(invoking_home(malformed, passwd), None);
+    let unknown = |name: &str| (name == "SUDO_UID").then(|| os("42"));
+    assert_eq!(invoking_home(unknown, passwd), None);
+    let service = |name: &str| (name == "SUDO_UID").then(|| os("998"));
+    assert_eq!(invoking_home(service, passwd), None);
+}
+
+#[test]
+fn home_in_passwd_reads_the_home_field_of_the_uid() {
+    let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                  u:x:1000:1000:U:/home/u:/bin/bash\n\
+                  svc:x:998:998:::/usr/sbin/nologin\n\
+                  broken:x:999:999\n";
+    assert_eq!(home_in_passwd(passwd, 0), Some(PathBuf::from("/root")));
+    assert_eq!(home_in_passwd(passwd, 1000), Some(PathBuf::from("/home/u")));
+    // An empty home field, a malformed line, an unknown uid or an empty
+    // table give nothing.
+    assert_eq!(home_in_passwd(passwd, 998), None);
+    assert_eq!(home_in_passwd(passwd, 999), None);
+    assert_eq!(home_in_passwd(passwd, 42), None);
+    assert_eq!(home_in_passwd("", 0), None);
+}
+
+#[test]
+fn parse_invocation_carries_or_refuses_the_inherit_env_pairs() -> TestResult {
+    let args = |list: &[&str]| list.iter().map(|a| os(a)).collect::<Vec<_>>();
+    let (command, flags) = cli::parse_invocation(args(&[
+        "--inherit-env",
+        "HOME=/home/u",
+        "--new-instance",
+        "--inherit-env",
+        "XDG_DATA_HOME=/home/u/.local/share",
+        "--",
+        "/srv/-odd",
+    ]))?;
+    assert_eq!(command, Command::Open(vec![PathBuf::from("/srv/-odd")]));
+    assert_eq!(
+        flags,
+        Flags {
+            new_instance: true,
+            inherited: vec![
+                ("HOME".to_owned(), os("/home/u")),
+                ("XDG_DATA_HOME".to_owned(), os("/home/u/.local/share")),
+            ]
+        }
+    );
+    // A name outside the allowlist, no '=', or no NAME=VALUE at all, is
+    // refused.
+    assert_eq!(
+        cli::parse_invocation(args(&["--inherit-env", "PATH=/x"])),
+        Err(CliError::InvalidInheritEnv("PATH=/x".to_owned()))
+    );
+    assert_eq!(
+        cli::parse_invocation(args(&["--inherit-env", "HOME"])),
+        Err(CliError::InvalidInheritEnv("HOME".to_owned()))
+    );
+    assert_eq!(
+        cli::parse_invocation(args(&["--inherit-env"])),
+        Err(CliError::InvalidInheritEnv(INHERIT_ENV_FLAG.to_owned()))
+    );
+    // The message names every accepted name.
+    let message = CliError::InvalidInheritEnv("PATH=/x".to_owned()).to_string();
+    for name in INHERITED_ENV_NAMES {
+        assert!(message.contains(name), "{message}");
+    }
+    // After the separator the pair is a path.
+    let (command, flags) = cli::parse_invocation(args(&["--", "--inherit-env"]))?;
+    assert_eq!(command, Command::Open(vec![PathBuf::from("--inherit-env")]));
+    assert_eq!(flags.inherited, Vec::new());
     Ok(())
 }
 
