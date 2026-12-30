@@ -33,7 +33,8 @@ Options:
                    Carry one of the invoking user's directories into the
                    instance Open as Administrator starts as root: NAME is
                    one of HOME, XDG_CONFIG_HOME, XDG_STATE_HOME,
-                   XDG_DATA_HOME, XDG_CACHE_HOME. May be repeated
+                   XDG_DATA_HOME, XDG_CACHE_HOME. Each name may be given
+                   once
 ";
 
 /// The option that carries one of the invoking user's directories into the
@@ -76,6 +77,9 @@ pub enum CliError {
     /// `--inherit-env` was not `NAME=VALUE` with `NAME` one of
     /// [`INHERITED_ENV_NAMES`] (the offending argument, lossily).
     InvalidInheritEnv(String),
+    /// `--inherit-env` named the same variable twice (its name): two
+    /// values for one variable would never settle across a re-run.
+    DuplicateInheritEnv(String),
 }
 
 impl CliError {
@@ -83,7 +87,10 @@ impl CliError {
     pub fn suggests_help(&self) -> bool {
         matches!(
             self,
-            Self::UnknownOption(_) | Self::TooManyPaths | Self::InvalidInheritEnv(_)
+            Self::UnknownOption(_)
+                | Self::TooManyPaths
+                | Self::InvalidInheritEnv(_)
+                | Self::DuplicateInheritEnv(_)
         )
     }
 }
@@ -105,6 +112,10 @@ impl fmt::Display for CliError {
                 f,
                 "--inherit-env expects NAME=VALUE, where NAME is one of {}: got '{found}'",
                 INHERITED_ENV_NAMES.join(", ")
+            ),
+            Self::DuplicateInheritEnv(name) => write!(
+                f,
+                "--inherit-env accepts each variable once: '{name}' is repeated"
             ),
         }
     }
@@ -168,7 +179,11 @@ where
                     let Some(value) = args.next() else {
                         return Err(CliError::InvalidInheritEnv(INHERIT_ENV_FLAG.to_owned()));
                     };
-                    flags.inherited.push(inherit_pair(&value)?);
+                    let pair = inherit_pair(&value)?;
+                    if flags.inherited.iter().any(|(seen, _)| *seen == pair.0) {
+                        return Err(CliError::DuplicateInheritEnv(pair.0));
+                    }
+                    flags.inherited.push(pair);
                     continue;
                 }
                 Some("--") => {
@@ -747,6 +762,30 @@ mod tests {
                     inherited: vec![("HOME".to_owned(), raw)],
                 }
             ))
+        );
+    }
+
+    #[test]
+    fn inherit_env_refuses_a_repeated_name() {
+        // Two values for one variable would alternate across the re-run:
+        // the second one is refused, whatever it holds.
+        assert_eq!(
+            parse_invocation(args(&[
+                "--inherit-env",
+                "HOME=/a",
+                "--inherit-env",
+                "HOME=/b"
+            ])),
+            Err(CliError::DuplicateInheritEnv("HOME".to_owned()))
+        );
+        assert_eq!(
+            parse_invocation(args(&[
+                "--inherit-env",
+                "HOME=/a",
+                "--inherit-env",
+                "HOME=/a"
+            ])),
+            Err(CliError::DuplicateInheritEnv("HOME".to_owned()))
         );
     }
 

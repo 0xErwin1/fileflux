@@ -380,6 +380,37 @@ fn env_changes_reports_only_what_the_process_environment_differs_in() {
 }
 
 #[test]
+fn repeated_inherit_env_names_are_refused_and_a_carried_home_converges() {
+    let duplicate = |list: &[&str]| list.iter().map(|a| os(a)).collect::<Vec<_>>();
+    assert_eq!(
+        cli::parse_invocation(duplicate(&[
+            "--inherit-env",
+            "HOME=/a",
+            "--inherit-env",
+            "HOME=/b"
+        ])),
+        Err(CliError::DuplicateInheritEnv("HOME".to_owned()))
+    );
+    assert_eq!(
+        cli::parse_invocation(duplicate(&[
+            "--inherit-env",
+            "HOME=/a",
+            "--inherit-env",
+            "HOME=/a"
+        ])),
+        Err(CliError::DuplicateInheritEnv("HOME".to_owned()))
+    );
+    // One carried value settles in a single round: the re-run sees its
+    // environment already matching and never re-runs again.
+    let carried = vec![("HOME".to_owned(), os("/home/u"))];
+    let root = |name: &str| (name == "HOME").then(|| os("/root"));
+    let changes = root_env_changes(&carried, root, None);
+    assert_eq!(changes, carried);
+    let inherited_env = |name: &str| (name == "HOME").then(|| os("/home/u"));
+    assert_eq!(root_env_changes(&carried, inherited_env, None), Vec::new());
+}
+
+#[test]
 fn root_env_changes_keeps_a_carried_home_over_the_one_passwd_names() {
     let passwd = "root:x:0:0:root:/root:/bin/bash\n\
                   u:x:1000:1000:U:/home/u:/bin/bash\n";

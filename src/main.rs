@@ -29,8 +29,7 @@ fn main() -> ExitCode {
 
     match launch() {
         Ok(Launch::Window {
-            target,
-            forward,
+            paths,
             new_instance,
             inherited,
         }) => {
@@ -38,10 +37,16 @@ fn main() -> ExitCode {
             // directories, so its settings, favorites, session and Trash
             // are the user's and not root's own. An environment cannot
             // change in place (the crate denies `unsafe`), so this may
-            // replace the process once more before the window opens.
+            // replace the process once more before the window opens and
+            // before the start path resolves: `~` names the invoking
+            // user's home, not root's.
             if let Some(code) = reexec_with_inherited_env(&inherited) {
                 return code;
             }
+            let (target, forward) = match open_targets(&paths) {
+                Ok(targets) => targets,
+                Err(error) => return usage_error(&error),
+            };
             gui::init_logging();
             // Only the explorer is a single instance; a viewer launch stays
             // its own process, as before.
@@ -62,24 +67,25 @@ fn main() -> ExitCode {
             gui::open(target, desktop)
         }
         Ok(Launch::Done) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("fileflux: {error}");
-            if error.suggests_help() {
-                eprintln!("Try 'fileflux --help' for more information.");
-            }
-            ExitCode::from(USAGE_ERROR)
-        }
+        Err(error) => usage_error(&error),
     }
+}
+
+/// Reports a command line that cannot be honored, pointing at the help.
+fn usage_error(error: &CliError) -> ExitCode {
+    eprintln!("fileflux: {error}");
+    if error.suggests_help() {
+        eprintln!("Try 'fileflux --help' for more information.");
+    }
+    ExitCode::from(USAGE_ERROR)
 }
 
 /// What the binary does after reading its command line.
 enum Launch {
-    /// Open the explorer or the viewer, as the resolved command line asks.
-    /// `forward` is what a running instance is handed instead: the absolute
-    /// command-line paths.
+    /// Open the explorer or the viewer on `paths`, which resolve after the
+    /// inherited environment is applied: a `~` is the invoking user's.
     Window {
-        target: Target,
-        forward: Vec<PathBuf>,
+        paths: Vec<PathBuf>,
         /// `--new-instance`: never forward to or claim the running one.
         new_instance: bool,
         /// Each `--inherit-env NAME=VALUE`: the invoking user's directories
@@ -88,6 +94,24 @@ enum Launch {
     },
     /// Help or version was printed; no window opens.
     Done,
+}
+
+/// Resolves the command line's paths against the (inherited) `HOME` and
+/// the current folder into what to open and what a running instance is
+/// handed instead.
+fn open_targets(paths: &[PathBuf]) -> Result<(Target, Vec<PathBuf>), CliError> {
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let resolved = cli::resolve(paths, std::env::current_dir, home.as_deref())?;
+    for note in &resolved.notes {
+        eprintln!("fileflux: {note}");
+    }
+    let forward = paths
+        .iter()
+        .map(|path| cli::absolute_path(path, std::env::current_dir, home.as_deref()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((resolved.target, forward))
 }
 
 /// As root, applies the invoking user's directories before the window
@@ -161,24 +185,10 @@ fn launch() -> Result<Launch, CliError> {
             println!("fileflux {}", env!("CARGO_PKG_VERSION"));
             Ok(Launch::Done)
         }
-        Command::Open(paths) => {
-            let home = std::env::var_os("HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from);
-            let resolved = cli::resolve(&paths, std::env::current_dir, home.as_deref())?;
-            for note in &resolved.notes {
-                eprintln!("fileflux: {note}");
-            }
-            let forward = paths
-                .iter()
-                .map(|path| cli::absolute_path(path, std::env::current_dir, home.as_deref()))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Launch::Window {
-                target: resolved.target,
-                forward,
-                new_instance: flags.new_instance,
-                inherited: flags.inherited,
-            })
-        }
+        Command::Open(paths) => Ok(Launch::Window {
+            paths,
+            new_instance: flags.new_instance,
+            inherited: flags.inherited,
+        }),
     }
 }
