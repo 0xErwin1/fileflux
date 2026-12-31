@@ -30,6 +30,10 @@ actions!(
         RotateRight,
         /// Rotates a quarter turn counter-clockwise.
         RotateLeft,
+        /// Mirrors the image left to right.
+        FlipHorizontal,
+        /// Mirrors the image top to bottom.
+        FlipVertical,
         /// Shows or hides the info panel.
         ToggleInfo,
         /// Toggles fullscreen.
@@ -63,6 +67,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-1", ZoomActual, ctx),
         KeyBinding::new("r", RotateRight, ctx),
         KeyBinding::new("shift-r", RotateLeft, ctx),
+        KeyBinding::new("h", FlipHorizontal, ctx),
+        KeyBinding::new("v", FlipVertical, ctx),
         KeyBinding::new("i", ToggleInfo, ctx),
         KeyBinding::new("f", ToggleFullscreen, ctx),
         KeyBinding::new("f11", ToggleFullscreen, ctx),

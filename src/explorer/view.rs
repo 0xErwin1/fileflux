@@ -36,7 +36,7 @@ use fileflux::core::settings::{
 };
 use fileflux::core::sidebar_sections::CollapsedSections;
 use fileflux::core::terminal::{self, Terminal, TerminalEnv};
-use fileflux::core::thumbnails::{Outcome, Skip};
+use fileflux::core::thumbnails::thumbnail_for;
 use fileflux::core::type_scale::TypeScale;
 use fileflux::core::usage_chart;
 use fileflux::core::watch::{
@@ -4159,21 +4159,6 @@ fn committed_path_text(location: &Location) -> String {
 /// it already shows the committed query and no programmatic set is needed.
 fn search_field_resync<'a>(committed_query: &'a str, field_value: &str) -> Option<&'a str> {
     (field_value != committed_query).then_some(committed_query)
-}
-
-/// The thumbnail of `path` for a tile that needs `bucket`: the cache's, or
-/// one made now (blocking: only ever called on the background executor).
-/// `None` when there is none and the glyph stays.
-fn thumbnail_for(path: &Path, bucket: fileflux::core::thumbnails::Bucket) -> Option<PathBuf> {
-    if let Some(cached) = fileflux::core::thumbnails::lookup_at(path, bucket) {
-        return Some(cached);
-    }
-    match fileflux::core::thumbnails::generate_at(path, bucket) {
-        Outcome::Ready(thumbnail) => Some(thumbnail),
-        // A file of the cache is a thumbnail already.
-        Outcome::Skipped(Skip::InsideCache) => Some(path.to_path_buf()),
-        Outcome::Failed | Outcome::Skipped(_) => None,
-    }
 }
 
 /// The thumbnail work of one listing, held by the task that publishes it:

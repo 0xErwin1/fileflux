@@ -110,6 +110,18 @@ pub(crate) fn position_label(index: usize, len: usize) -> String {
     format!("{} / {len}", index + 1)
 }
 
+/// The run of `fits` indices the thumbnail strip shows while `index` is
+/// current: centred on it, as long as the list allows, and slid back from
+/// an end instead of showing gaps there.
+pub(crate) fn strip_window(index: usize, len: usize, fits: usize) -> std::ops::Range<usize> {
+    let fits = fits.min(len);
+    if fits == 0 {
+        return 0..0;
+    }
+    let start = index.saturating_sub(fits / 2).min(len.saturating_sub(fits));
+    start..start + fits
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -159,6 +171,17 @@ mod tests {
         assert_eq!(neighbors(0, 3), vec![1]);
         assert_eq!(neighbors(1, 3), vec![2, 0]);
         assert_eq!(neighbors(2, 3), vec![1]);
+    }
+
+    #[test]
+    fn the_strip_window_centres_on_the_current_image_and_stays_inside() {
+        assert_eq!(strip_window(5, 10, 5), 3..8);
+        assert_eq!(strip_window(0, 10, 5), 0..5);
+        assert_eq!(strip_window(9, 10, 5), 5..10);
+        assert_eq!(strip_window(1, 3, 5), 0..3);
+        assert_eq!(strip_window(0, 0, 5), 0..0);
+        assert_eq!(strip_window(0, 4, 0), 0..0);
+        assert_eq!(strip_window(40, 12, 3), 9..12);
     }
 
     #[test]
