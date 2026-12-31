@@ -5,14 +5,17 @@
 //! With the polkit action `dev.fileflux.open-as-admin` installed (its
 //! `exec.path` is the installed launcher and `exec.allow_gui` keeps
 //! `DISPLAY` and `XAUTHORITY`) the command is
-//! `pkexec <fileflux> --new-instance -- <folder>`. Without it (`cargo run`,
-//! a package that does not ship the policy) it is
-//! `pkexec env DISPLAY=… XAUTHORITY=… <fileflux> --new-instance -- <folder>`,
-//! passing only those two variables and only when set. Neither path ever
+//! `pkexec <fileflux> --new-instance --inherit-env HOME=… -- <folder>`.
+//! Without it (`cargo run`, a package that does not ship the policy) it is
+//! `pkexec env DISPLAY=… XAUTHORITY=… <fileflux> --new-instance
+//! --inherit-env HOME=… -- <folder>`, passing only those two variables and
+//! only when set. Both paths carry `HOME` and every set `XDG_*_HOME`
+//! variable as `--inherit-env NAME=VALUE`, so the root instance inherits
+//! the invoking user's HOME and XDG directories — its settings, favorites,
+//! session and Trash are the user's, not root's own. Neither path ever
 //! carries `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY` or
-//! `XDG_RUNTIME_DIR`: the root instance talks X11 (XWayland), keeps its own
-//! state under root's home and never forwards to or claims the user's
-//! single-instance name.
+//! `XDG_RUNTIME_DIR`: the root instance talks X11 (XWayland) and never
+//! forwards to or claims the user's single-instance name.
 //!
 //! Everything here is pure or takes its side effect as a parameter, so no
 //! test runs pkexec. Commands are argv vectors, never shell strings, and
@@ -29,6 +32,7 @@ use std::process::{Child, Stdio};
 use super::Location;
 use super::child;
 use super::elevate::{PKEXEC_CANDIDATES, is_executable_file, resolve};
+use crate::cli::{INHERIT_ENV_FLAG, INHERITED_ENV_NAMES};
 
 /// The command-line flag that starts an instance that never talks to the
 /// user's single-instance D-Bus name.
@@ -186,6 +190,10 @@ pub struct Launch {
     pub policy_installed: bool,
     pub display: Option<OsString>,
     pub xauthority: Option<OsString>,
+    /// Each `--inherit-env NAME=VALUE` the root instance is opened with,
+    /// in the fixed order of [`INHERITED_ENV_NAMES`]: the invoking user's
+    /// HOME and XDG directories.
+    pub inherited: Vec<(String, OsString)>,
 }
 
 impl Launch {
@@ -203,7 +211,7 @@ impl Launch {
             None if policy_installed => PathBuf::from("/usr/bin/env"),
             None => return Err(LaunchError::Env),
         };
-        let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Ok(Self {
             pkexec,
             launcher,
@@ -211,6 +219,7 @@ impl Launch {
             policy_installed,
             display: var("DISPLAY"),
             xauthority: var("XAUTHORITY"),
+            inherited: inherited_env(var),
         })
     }
 
@@ -237,10 +246,101 @@ impl Launch {
         }
         argv.push(self.launcher.clone().into_os_string());
         argv.push(OsString::from(NEW_INSTANCE_FLAG));
+        for (name, value) in &self.inherited {
+            argv.push(OsString::from(INHERIT_ENV_FLAG));
+            let mut pair = OsString::from(format!("{name}="));
+            pair.push(value);
+            argv.push(pair);
+        }
         argv.push(OsString::from("--"));
         argv.push(folder.as_os_str().to_owned());
         Ok(argv)
     }
+}
+
+/// The invoking user's directories a root instance is opened with, in the
+/// fixed order of [`INHERITED_ENV_NAMES`]: every allowed variable `reader`
+/// reports, with empty values skipped. [`Launch::detect`] reads the
+/// current environment with it.
+#[must_use]
+pub fn inherited_env(reader: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
+    INHERITED_ENV_NAMES
+        .iter()
+        .filter_map(|name| {
+            reader(name)
+                .filter(|value| !value.is_empty())
+                .map(|value| ((*name).to_owned(), value))
+        })
+        .collect()
+}
+
+/// The entries of `inherited` the environment read by `current` does not
+/// hold already — including a variable it does not set at all: what a
+/// re-run of the executable has to set before its window opens.
+#[must_use]
+pub fn env_changes(
+    inherited: &[(String, OsString)],
+    current: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(String, OsString)> {
+    inherited
+        .iter()
+        .filter(|(name, value)| current(name).as_ref() != Some(value))
+        .cloned()
+        .collect()
+}
+
+/// What a root instance must change in its environment before opening its
+/// window: the carried `--inherit-env` entries the environment read by
+/// `current` does not hold yet, plus — only when no `HOME` was carried —
+/// the invoking user's home from `PKEXEC_UID`/`SUDO_UID` in `passwd`
+/// (`None` when `/etc/passwd` could not be read). `current` also answers
+/// for those two ids.
+#[must_use]
+pub fn root_env_changes(
+    carried: &[(String, OsString)],
+    current: impl Fn(&str) -> Option<OsString>,
+    passwd: Option<&str>,
+) -> Vec<(String, OsString)> {
+    let mut wanted = carried.to_vec();
+    if !wanted.iter().any(|(name, _)| name == "HOME")
+        && let Some(passwd) = passwd
+    {
+        wanted.extend(invoking_home(&current, passwd));
+    }
+    env_changes(&wanted, &current)
+}
+
+/// The HOME of the user whose id the elevation tool recorded, read from
+/// `passwd` (see passwd(5)): `PKEXEC_UID` first (pkexec sets it), then
+/// `SUDO_UID` (sudo). A missing, non-numeric or unknown uid, or an empty
+/// home field, gives `None` — nothing is inherited.
+#[must_use]
+pub fn invoking_home(
+    var: impl Fn(&str) -> Option<OsString>,
+    passwd: &str,
+) -> Option<(String, OsString)> {
+    let uid = var("PKEXEC_UID").or_else(|| var("SUDO_UID"))?;
+    let uid = uid.to_str()?.parse::<u32>().ok()?;
+    let home = home_in_passwd(passwd, uid)?;
+    Some(("HOME".to_owned(), home.into_os_string()))
+}
+
+/// The home directory of `uid` in `passwd`: the sixth field of its line.
+/// `None` when the uid has no line, the line is malformed, or the home
+/// field is empty.
+#[must_use]
+pub fn home_in_passwd(passwd: &str, uid: u32) -> Option<PathBuf> {
+    let wanted = uid.to_string();
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let _account = fields.next()?;
+        let _password = fields.next()?;
+        let found = fields.next()?;
+        let _gid = fields.next()?;
+        let _gecos = fields.next()?;
+        let home = fields.next()?;
+        (found == wanted && !home.is_empty()).then(|| PathBuf::from(home))
+    })
 }
 
 /// Why a location is not opened as administrator.

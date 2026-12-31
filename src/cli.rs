@@ -3,8 +3,9 @@
 //! Parsing and start-path resolution live here, free of GPUI, so the binary
 //! can reject bad input before any window opens and the rules stay testable.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::core::images::is_image_path;
@@ -28,7 +29,27 @@ Options:
   --new-instance   Start a separate instance: never hand the paths to a
                    running Fileflux nor take its single-instance name (what
                    Open as Administrator starts as root)
+  --inherit-env NAME=VALUE
+                   Carry one of the invoking user's directories into the
+                   instance Open as Administrator starts as root: NAME is
+                   one of HOME, XDG_CONFIG_HOME, XDG_STATE_HOME,
+                   XDG_DATA_HOME, XDG_CACHE_HOME. Each name may be given
+                   once
 ";
+
+/// The option that carries one of the invoking user's directories into the
+/// instance started as root: `--inherit-env NAME=VALUE`, before `--`.
+pub const INHERIT_ENV_FLAG: &str = "--inherit-env";
+
+/// The variables `--inherit-env` accepts, in the fixed order the launcher
+/// passes them in.
+pub const INHERITED_ENV_NAMES: &[&str] = &[
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+];
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,12 +74,24 @@ pub enum CliError {
     Unreadable(PathBuf, String),
     /// A relative start path was given but the current directory is gone.
     NoCurrentDir(String),
+    /// `--inherit-env` was not `NAME=VALUE` with `NAME` one of
+    /// [`INHERITED_ENV_NAMES`] (the offending argument, lossily).
+    InvalidInheritEnv(String),
+    /// `--inherit-env` named the same variable twice (its name): two
+    /// values for one variable would never settle across a re-run.
+    DuplicateInheritEnv(String),
 }
 
 impl CliError {
     /// Whether the user should be pointed at `--help`.
     pub fn suggests_help(&self) -> bool {
-        matches!(self, Self::UnknownOption(_) | Self::TooManyPaths)
+        matches!(
+            self,
+            Self::UnknownOption(_)
+                | Self::TooManyPaths
+                | Self::InvalidInheritEnv(_)
+                | Self::DuplicateInheritEnv(_)
+        )
     }
 }
 
@@ -75,6 +108,15 @@ impl fmt::Display for CliError {
             Self::NoCurrentDir(reason) => {
                 write!(f, "cannot resolve a relative path: {reason}")
             }
+            Self::InvalidInheritEnv(found) => write!(
+                f,
+                "--inherit-env expects NAME=VALUE, where NAME is one of {}: got '{found}'",
+                INHERITED_ENV_NAMES.join(", ")
+            ),
+            Self::DuplicateInheritEnv(name) => write!(
+                f,
+                "--inherit-env accepts each variable once: '{name}' is repeated"
+            ),
         }
     }
 }
@@ -95,16 +137,53 @@ pub fn parse_with_flags<I>(args: I) -> Result<(Command, bool), CliError>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let mut new_instance = false;
+    parse_invocation(args).map(|(command, flags)| (command, flags.new_instance))
+}
+
+/// The options that shape the instance, not what it opens.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Flags {
+    /// `--new-instance`: never hand the paths to a running Fileflux nor
+    /// take its single-instance name.
+    pub new_instance: bool,
+    /// Each `--inherit-env NAME=VALUE`, in the order given: the invoking
+    /// user's directories the instance started as root opens with.
+    pub inherited: Vec<(String, OsString)>,
+}
+
+/// [`parse`], also reporting the instance-affecting options ([`Flags`]).
+/// `--inherit-env` takes the next argument as its `NAME=VALUE`, and the
+/// pairs end at `--` like every other option.
+pub fn parse_invocation<I>(args: I) -> Result<(Command, Flags), CliError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut flags = Flags {
+        new_instance: false,
+        inherited: Vec::new(),
+    };
     let mut paths = Vec::new();
     let mut options_done = false;
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         if !options_done {
             match arg.to_str() {
-                Some("-h" | "--help") => return Ok((Command::Help, new_instance)),
-                Some("-V" | "--version") => return Ok((Command::Version, new_instance)),
+                Some("-h" | "--help") => return Ok((Command::Help, flags)),
+                Some("-V" | "--version") => return Ok((Command::Version, flags)),
                 Some("--new-instance") => {
-                    new_instance = true;
+                    flags.new_instance = true;
+                    continue;
+                }
+                Some(INHERIT_ENV_FLAG) => {
+                    // One NAME=VALUE follows, whatever it looks like.
+                    let Some(value) = args.next() else {
+                        return Err(CliError::InvalidInheritEnv(INHERIT_ENV_FLAG.to_owned()));
+                    };
+                    let pair = inherit_pair(&value)?;
+                    if flags.inherited.iter().any(|(seen, _)| *seen == pair.0) {
+                        return Err(CliError::DuplicateInheritEnv(pair.0));
+                    }
+                    flags.inherited.push(pair);
                     continue;
                 }
                 Some("--") => {
@@ -123,7 +202,27 @@ where
     if paths.len() > 1 && !paths.iter().any(|path| is_image_path(path)) {
         return Err(CliError::TooManyPaths);
     }
-    Ok((Command::Open(paths), new_instance))
+    Ok((Command::Open(paths), flags))
+}
+
+/// Reads the `NAME=VALUE` that follows `--inherit-env`: the name must be
+/// one of [`INHERITED_ENV_NAMES`], and the pair is split on the raw bytes,
+/// so the value may hold any byte sequence, not only UTF-8.
+fn inherit_pair(value: &OsStr) -> Result<(String, OsString), CliError> {
+    let bytes = value.as_bytes();
+    let invalid = || CliError::InvalidInheritEnv(value.to_string_lossy().into_owned());
+    let Some(equals) = bytes.iter().position(|&byte| byte == b'=') else {
+        return Err(invalid());
+    };
+    let (name, rest) = bytes.split_at(equals);
+    let Some(rest) = rest.get(1..) else {
+        return Err(invalid());
+    };
+    let name = std::str::from_utf8(name)
+        .ok()
+        .filter(|name| INHERITED_ENV_NAMES.contains(name))
+        .ok_or_else(invalid)?;
+    Ok((name.to_owned(), OsStr::from_bytes(rest).to_owned()))
 }
 
 /// What a resolved command line opens.
@@ -618,5 +717,114 @@ mod tests {
             Err(CliError::NoHome)
         );
         Ok(())
+    }
+
+    #[test]
+    fn inherit_env_pairs_are_collected_in_order() {
+        assert_eq!(
+            parse_invocation(args(&[
+                "--new-instance",
+                "--inherit-env",
+                "HOME=/home/u",
+                "--inherit-env",
+                "XDG_STATE_HOME=/home/u/.local/state",
+                "--",
+                "-odd"
+            ])),
+            Ok((
+                Command::Open(vec![PathBuf::from("-odd")]),
+                Flags {
+                    new_instance: true,
+                    inherited: vec![
+                        ("HOME".to_owned(), OsString::from("/home/u")),
+                        (
+                            "XDG_STATE_HOME".to_owned(),
+                            OsString::from("/home/u/.local/state")
+                        ),
+                    ],
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn inherit_env_values_may_hold_any_bytes() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let raw = OsString::from_vec(vec![b'/', 0xff, b'=', b'x']);
+        let mut pair = OsString::from("HOME=");
+        pair.push(&raw);
+        assert_eq!(
+            parse_invocation(vec![OsString::from("--inherit-env"), pair]),
+            Ok((
+                Command::Open(Vec::new()),
+                Flags {
+                    new_instance: false,
+                    inherited: vec![("HOME".to_owned(), raw)],
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn inherit_env_refuses_a_repeated_name() {
+        // Two values for one variable would alternate across the re-run:
+        // the second one is refused, whatever it holds.
+        assert_eq!(
+            parse_invocation(args(&[
+                "--inherit-env",
+                "HOME=/a",
+                "--inherit-env",
+                "HOME=/b"
+            ])),
+            Err(CliError::DuplicateInheritEnv("HOME".to_owned()))
+        );
+        assert_eq!(
+            parse_invocation(args(&[
+                "--inherit-env",
+                "HOME=/a",
+                "--inherit-env",
+                "HOME=/a"
+            ])),
+            Err(CliError::DuplicateInheritEnv("HOME".to_owned()))
+        );
+    }
+
+    #[test]
+    fn inherit_env_accepts_only_the_directory_names() {
+        for value in ["PATH=/x", "HOME", "=", "xdg_config_home=/x", ""] {
+            assert_eq!(
+                parse_invocation(args(&["--inherit-env", value])),
+                Err(CliError::InvalidInheritEnv(value.to_owned()))
+            );
+        }
+        // The message names every accepted name.
+        let message = CliError::InvalidInheritEnv("PATH=/x".to_owned()).to_string();
+        for name in INHERITED_ENV_NAMES {
+            assert!(message.contains(name), "{message}");
+        }
+        // A missing NAME=VALUE is refused as well.
+        assert_eq!(
+            parse_invocation(args(&["--inherit-env"])),
+            Err(CliError::InvalidInheritEnv(INHERIT_ENV_FLAG.to_owned()))
+        );
+    }
+
+    #[test]
+    fn inherit_env_after_the_separator_is_a_path() {
+        assert_eq!(
+            parse_invocation(args(&["--", "--inherit-env"])),
+            Ok((
+                Command::Open(vec![PathBuf::from("--inherit-env")]),
+                Flags {
+                    new_instance: false,
+                    inherited: Vec::new()
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn usage_documents_inherit_env() {
+        assert!(USAGE.contains(INHERIT_ENV_FLAG));
     }
 }

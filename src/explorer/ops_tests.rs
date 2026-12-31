@@ -3482,6 +3482,20 @@ fn the_select_submenu_is_in_the_trash_recent_and_empty_space_but_not_on_a_select
 }
 
 #[test]
+fn ctrl_shift_r_opens_the_shown_folder_as_administrator() {
+    let bindings = include_str!("view.rs");
+    assert!(
+        bindings.contains("KeyBinding::new(\"ctrl-shift-r\", OpenAsAdmin, operations)"),
+        "Ctrl+Shift+R must open the shown folder as administrator"
+    );
+    assert_eq!(
+        bindings.matches("KeyBinding::new(\"ctrl-shift-r\"").count(),
+        1,
+        "Ctrl+Shift+R has exactly one binding"
+    );
+}
+
+#[test]
 fn ctrl_b_toggles_the_sidebar_from_anywhere_in_the_shell() {
     // The hamburger buttons and Ctrl+B run the same action; it is bound in
     // the shell context so it works whether the files, the search field or
@@ -4036,6 +4050,11 @@ fn the_admin_row_follows_the_terminal_row_and_is_absent_when_not_offered() {
     let at = labels.iter().position(|l| l == "Open as Administrator");
     let terminal = labels.iter().position(|l| l == "Open in terminal");
     assert_eq!(at, terminal.map(|t| t + 1), "{labels:?}");
+    assert_eq!(
+        item(&rows, MenuCommand::OpenAsAdmin).and_then(|row| row.shortcut),
+        Some("Ctrl+Shift+R"),
+        "the row names its keyboard shortcut"
+    );
 }
 
 #[test]

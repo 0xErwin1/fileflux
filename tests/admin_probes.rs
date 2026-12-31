@@ -24,6 +24,7 @@ fn launch(policy_installed: bool) -> Launch {
         policy_installed,
         display: Some(os(":0")),
         xauthority: Some(os("/run/user/1000/xauth")),
+        inherited: Vec::new(),
     }
 }
 
