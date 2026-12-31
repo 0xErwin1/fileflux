@@ -498,10 +498,14 @@ Opening an image shows it in a window of its own, with no sidebar: `fileflux pho
 
 | Task | How |
 |---|---|
-| Navigate | ←/→, PageUp/PageDown, Home/End, mouse back/forward, or the wheel. No wrapping at the ends |
+| Navigate | ←/→, PageUp/PageDown, Home/End, mouse back/forward, the wheel, or the strip of thumbnails along the bottom. No wrapping at the ends |
 | Zoom | The image fits the window by default and is never enlarged beyond 100% on fit. Ctrl+wheel or `+`/`-` zoom around the pointer, `0` fits, `1` shows 100%, double-click toggles. Drag to pan |
-| Rotate | `R` clockwise, Shift+`R` counter-clockwise. Animated images cannot be rotated |
+| Rotate and flip | `R` clockwise, Shift+`R` counter-clockwise, `H` mirrors left to right, `V` top to bottom. Rotating or flipping fits the image again. Animated images cannot be rotated or flipped |
 | Info and window | `I` toggles the info panel, `F`/F11 fullscreen, Esc/`Q` closes |
+
+The top bar shows the file name, its position in the list (`3 / 42`) and the zoom percent. A toolbar floats over the bottom of the image with the same actions as the keys and the mouse: previous and next, zoom out, the zoom percent, zoom in, fit, 100%, rotate left and right, flip horizontally and vertically, fullscreen, info and open containing folder.
+
+When the folder holds more than one image, a strip along the bottom shows the thumbnails of the images in the list around the current one, with the current image outlined; click a thumbnail to open it. The strip is a window centred on the current image, so it never loads the thumbnails of a whole folder at once: a folder with a thousand images still shows a screenful, and the thumbnails are the freedesktop cache's (made when missing), as in the explorer. With only one image in the list, the strip is not shown.
 
 Animated GIF and WebP play. Images beyond 16384 px on a side or 100 megapixels, damaged files, and unsupported formats (HEIC, AVIF, RAW) show a message instead.
 

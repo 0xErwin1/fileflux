@@ -686,6 +686,22 @@ pub fn generate_at(image: &Path, bucket: Bucket) -> Outcome {
         })
 }
 
+/// The thumbnail of `path` for a tile that needs `bucket`: the cache's, or
+/// one made now (blocking: call it on the background executor). `None` when
+/// there is none and the placeholder stays.
+#[must_use]
+pub fn thumbnail_for(path: &Path, bucket: Bucket) -> Option<PathBuf> {
+    if let Some(cached) = lookup_at(path, bucket) {
+        return Some(cached);
+    }
+    match generate_at(path, bucket) {
+        Outcome::Ready(thumbnail) => Some(thumbnail),
+        // A file of the cache is a thumbnail already.
+        Outcome::Skipped(Skip::InsideCache) => Some(path.to_path_buf()),
+        Outcome::Failed | Outcome::Skipped(_) => None,
+    }
+}
+
 // --- Scheduling ---------------------------------------------------------------
 
 /// One image to find or make a thumbnail for: its path and the modification

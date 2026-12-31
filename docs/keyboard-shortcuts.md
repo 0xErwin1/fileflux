@@ -70,11 +70,15 @@ While a text field has the keyboard, the file operations (Ctrl+A, F2, Del, Ctrl+
 | `1` / Ctrl+`1` | Show at 100% |
 | `R` | Rotate 90° clockwise |
 | Shift+`R` | Rotate 90° counter-clockwise |
+| `H` | Flip horizontally |
+| `V` | Flip vertically |
 | `I` | Toggle the info panel |
 | `F` / F11 | Toggle fullscreen |
 | Esc / `Q` | Close the window |
 
-Mouse: the wheel and the back/forward buttons navigate, Ctrl+wheel zooms around the pointer, double-click toggles fit and 100%, and dragging pans.
+The toolbar floats over the bottom of the image: previous/next, zoom out, the zoom percent, zoom in, fit, 100%, rotate, flip, fullscreen, info and open folder. While the window holds the pointer, its tooltips name the keys above; while the image is loading or animated, rotate and flip are dimmed.
+
+Mouse: the wheel and the back/forward buttons navigate, Ctrl+wheel zooms around the pointer, double-click toggles fit and 100%, and dragging pans. When the folder holds more than one image, a strip along the bottom shows the thumbnails of the images around the current one, outlined on it; click one to open it. The strip follows navigation instead of scrolling.
 
 ## Mouse and drag modifiers
 

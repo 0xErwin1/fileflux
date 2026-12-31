@@ -9,36 +9,46 @@ use std::time::SystemTime;
 
 use bolt::controls::Button;
 use bolt::icon::IconSource;
-use bolt::primitives::Icon;
-use bolt::tokens::Spacing;
+use bolt::primitives::{Icon, floating_frame};
+use bolt::tokens::{ChamferCut, Spacing};
 use gpui::{
     AnyElement, Context, Div, FocusHandle, Focusable, ImageSource, ImgResourceLoader,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     NavigationDirection, ObjectFit, ParentElement as _, Pixels, Render, RenderImage, Resource,
-    ScrollEvent, Styled as _, StyledImage as _, Window, div, img, px,
+    ScrollEvent, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    px,
 };
+use gpui_kit_assets::IconName;
 
 use super::actions::{
-    Close, First, FitToWindow, Last, Next, OpenFolder, Previous, RotateLeft, RotateRight,
-    ToggleFullscreen, ToggleInfo, VIEWER_CONTEXT, ZoomActual, ZoomIn, ZoomOut,
+    Close, First, FitToWindow, FlipHorizontal, FlipVertical, Last, Next, OpenFolder, Previous,
+    RotateLeft, RotateRight, ToggleFullscreen, ToggleInfo, VIEWER_CONTEXT, ZoomActual, ZoomIn,
+    ZoomOut,
 };
 use super::facts;
 use super::header;
 use super::nav::{self, Step};
 use super::rotation::{Rotation, render_image, rotate_pixels};
 use super::zoom::{Pt, ViewState, percent_label};
+use fileflux::core::thumbnails::{Bucket, thumbnail_for};
 
 /// Height of the top bar.
 const BAR_HEIGHT: f32 = 40.0;
 /// Width of the info panel.
 const INFO_WIDTH: f32 = 300.0;
+/// Height of the thumbnail strip along the bottom, shown when the list
+/// holds more than one image.
+const STRIP_HEIGHT: f32 = 60.0;
+/// Side of one thumbnail cell, and the gap between cells.
+const STRIP_CELL: f32 = 40.0;
+const STRIP_GAP: f32 = 8.0;
 /// Pixels a wheel line counts for, and lines per physical wheel click (X11
 /// and Wayland report one click as three lines): one click is one notch.
 const WHEEL_LINE: f32 = 40.0;
 const WHEEL_NOTCH: f32 = WHEEL_LINE * 3.0;
 
 /// A Lucide icon as a Bolt icon source.
-fn icon(name: gpui_kit_assets::IconName) -> IconSource {
+fn icon(name: IconName) -> IconSource {
     IconSource::Svg(name.path())
 }
 
@@ -133,8 +143,13 @@ pub(crate) struct Viewer {
     requested: HashSet<PathBuf>,
     meta: FileMeta,
     shown: Shown,
-    /// The stage (window below the top bar), refreshed every frame.
+    /// The stage (window between the bars), refreshed every frame.
     area: Pt,
+    /// The thumbnail strip's answers: `Some` path when a thumbnail was
+    /// found or made, `None` when there is none to show.
+    strip_thumbs: HashMap<PathBuf, Option<PathBuf>>,
+    /// Strip cells whose thumbnail is being looked up or made.
+    strip_waiting: HashSet<PathBuf>,
 }
 
 impl Viewer {
@@ -165,6 +180,8 @@ impl Viewer {
             },
             shown: Shown::Loading,
             area: Pt::new(1.0, 1.0),
+            strip_thumbs: HashMap::new(),
+            strip_waiting: HashSet::new(),
         };
         viewer.arrive(window, cx);
         viewer
@@ -235,6 +252,12 @@ impl Viewer {
 
     fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = nav::target(self.index, self.list.len(), step) {
+            self.go_to(index, window, cx);
+        }
+    }
+
+    fn go_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.list.len() && index != self.index {
             self.index = index;
             self.shown = Shown::Loading;
             self.arrive(window, cx);
@@ -374,11 +397,14 @@ impl Viewer {
         cx.notify();
     }
 
-    fn can_rotate(&self) -> bool {
+    /// Whether the current image can be turned or mirrored: an animated one
+    /// has more than one frame, and only frame 0 of it is transformed.
+    fn can_transform(&self) -> bool {
         matches!(&self.shown, Shown::Ready(ready) if ready.frames == 1)
     }
 
-    fn rotate(&mut self, clockwise: bool, cx: &mut Context<Self>) {
+    /// Turns or mirrors the pixels on the CPU, off the UI thread.
+    fn transform(&mut self, change: impl FnOnce(Rotation) -> Rotation, cx: &mut Context<Self>) {
         let Shown::Ready(ready) = &self.shown else {
             return;
         };
@@ -387,11 +413,7 @@ impl Viewer {
         }
         let image = ready.image.clone();
         let density = ready.density;
-        self.rotation = if clockwise {
-            self.rotation.clockwise()
-        } else {
-            self.rotation.counter_clockwise()
-        };
+        self.rotation = change(self.rotation);
         self.view.fit();
         self.rotation_job += 1;
         let (job, rotation) = (self.rotation_job, self.rotation);
@@ -516,19 +538,14 @@ impl Viewer {
 
     // ---- rendering --------------------------------------------------
 
+    /// The name, position and zoom of the current image. The actions live in
+    /// the toolbar at the bottom, over the stage.
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let colors = bolt::colors(cx);
         let mono = bolt::fonts::editor_family(cx);
         let scale = self
             .image_size()
             .map(|image| self.view.scale(image, self.area));
-        let rotate_hint = |label: &'static str| {
-            if self.can_rotate() {
-                label
-            } else {
-                "Rotation is not available for animated or unloaded images"
-            }
-        };
 
         div()
             .flex_none()
@@ -563,66 +580,280 @@ impl Viewer {
                     .child(nav::position_label(self.index, self.list.len()))
                     .children(scale.map(percent_label)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(Spacing::XS)
-                    .child(
-                        Button::new("viewer-fit", "Fit")
-                            .ghost()
-                            .icon_only()
-                            .icon(icon(gpui_kit_assets::IconName::Maximize))
-                            .tooltip("Fit to window (0)")
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom_fit(cx))),
-                    )
-                    .child(
-                        Button::new("viewer-actual", "100%")
-                            .ghost()
-                            .tooltip("Actual size (1)")
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom_actual(cx))),
-                    )
-                    .child(
-                        Button::new("viewer-rotate-left", "Rotate left")
-                            .ghost()
-                            .icon_only()
-                            .icon(icon(gpui_kit_assets::IconName::RotateCcw))
-                            .tooltip(rotate_hint("Rotate left (Shift+R)"))
-                            .disabled(!self.can_rotate())
-                            .on_click(cx.listener(|this, _, _, cx| this.rotate(false, cx))),
-                    )
-                    .child(
-                        Button::new("viewer-rotate-right", "Rotate right")
-                            .ghost()
-                            .icon_only()
-                            .icon(icon(gpui_kit_assets::IconName::RotateCw))
-                            .tooltip(rotate_hint("Rotate right (R)"))
-                            .disabled(!self.can_rotate())
-                            .on_click(cx.listener(|this, _, _, cx| this.rotate(true, cx))),
-                    )
-                    .child(
-                        Button::new("viewer-info", "Info")
-                            .ghost()
-                            .icon_only()
-                            .icon(icon(gpui_kit_assets::IconName::Info))
-                            .tooltip("Image information (I)")
-                            .selected(self.info_open)
-                            .toggled(self.info_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.info_open = !this.info_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("viewer-folder", "Open containing folder")
-                            .ghost()
-                            .icon_only()
-                            .icon(icon(gpui_kit_assets::IconName::FolderOpen))
-                            .tooltip("Open the containing folder in Fileflux")
-                            .on_click(cx.listener(|this, _, _, _| this.open_folder())),
-                    ),
-            )
+    }
+
+    /// The floating action bar over the bottom of the stage.
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let colors = bolt::colors(cx);
+        let mono = bolt::fonts::editor_family(cx);
+        let ready = self.image_size().is_some();
+        let scale = self
+            .image_size()
+            .map(|image| self.view.scale(image, self.area));
+        let can_transform = self.can_transform();
+        let transform_hint = |label: &'static str| {
+            if can_transform {
+                label
+            } else {
+                "Not available for animated or unloaded images"
+            }
+        };
+        let separator = || div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(colors.line);
+
+        let bar = floating_frame(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .px(Spacing::XS)
+                .py(Spacing::XS),
+            ChamferCut::OVERLAY,
+            colors.panel,
+            colors.line_2,
+        )
+        .child(
+            Button::new("viewer-previous", "Previous image")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::ChevronLeft))
+                .tooltip("Previous image (←)")
+                .disabled(nav::target(self.index, self.list.len(), Step::Previous).is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.go(Step::Previous, window, cx))),
+        )
+        .child(
+            Button::new("viewer-next", "Next image")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::ChevronRight))
+                .tooltip("Next image (→)")
+                .disabled(nav::target(self.index, self.list.len(), Step::Next).is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.go(Step::Next, window, cx))),
+        )
+        .child(separator())
+        .child(
+            Button::new("viewer-zoom-out", "Zoom out")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::ZoomOut))
+                .tooltip("Zoom out (-)")
+                .disabled(!ready)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let center = this.center();
+                    this.zoom_steps(-1.0, center, cx);
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(px(48.0))
+                .text_center()
+                .font_family(mono.clone())
+                .text_size(px(12.0))
+                .text_color(colors.muted)
+                .children(scale.map(percent_label)),
+        )
+        .child(
+            Button::new("viewer-zoom-in", "Zoom in")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::ZoomIn))
+                .tooltip("Zoom in (+)")
+                .disabled(!ready)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let center = this.center();
+                    this.zoom_steps(1.0, center, cx);
+                })),
+        )
+        .child(
+            Button::new("viewer-fit", "Fit")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::Maximize))
+                .tooltip("Fit to window (0)")
+                .disabled(!ready)
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_fit(cx))),
+        )
+        .child(
+            Button::new("viewer-actual", "100%")
+                .ghost()
+                .tooltip("Actual size (1)")
+                .disabled(!ready)
+                .on_click(cx.listener(|this, _, _, cx| this.zoom_actual(cx))),
+        )
+        .child(separator())
+        .child(
+            Button::new("viewer-rotate-left", "Rotate left")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::RotateCcw))
+                .tooltip(transform_hint("Rotate left (Shift+R)"))
+                .disabled(!can_transform)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.transform(Rotation::counter_clockwise, cx);
+                })),
+        )
+        .child(
+            Button::new("viewer-rotate-right", "Rotate right")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::RotateCw))
+                .tooltip(transform_hint("Rotate right (R)"))
+                .disabled(!can_transform)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.transform(Rotation::clockwise, cx);
+                })),
+        )
+        .child(
+            Button::new("viewer-flip-horizontal", "Flip horizontally")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::FlipHorizontal2))
+                .tooltip(transform_hint("Flip horizontally (H)"))
+                .disabled(!can_transform)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.transform(Rotation::flip_horizontal, cx);
+                })),
+        )
+        .child(
+            Button::new("viewer-flip-vertical", "Flip vertically")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::FlipVertical2))
+                .tooltip(transform_hint("Flip vertically (V)"))
+                .disabled(!can_transform)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.transform(Rotation::flip_vertical, cx);
+                })),
+        )
+        .child(separator())
+        .child(
+            Button::new("viewer-fullscreen", "Fullscreen")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::Fullscreen))
+                .tooltip("Toggle fullscreen (F)")
+                .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
+        )
+        .child(
+            Button::new("viewer-info", "Info")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::Info))
+                .tooltip("Image information (I)")
+                .selected(self.info_open)
+                .toggled(self.info_open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.info_open = !this.info_open;
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("viewer-folder", "Open containing folder")
+                .ghost()
+                .icon_only()
+                .icon(icon(IconName::FolderOpen))
+                .tooltip("Open the containing folder in Fileflux")
+                .on_click(cx.listener(|this, _, _, _| this.open_folder())),
+        )
+        // The bar swallows the pointer so a drag or click on it never pans
+        // the image below; the rest of the stage keeps its handlers.
+        .occlude();
+
+        div()
+            .absolute()
+            .bottom(Spacing::MD)
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(bar)
+    }
+
+    /// How many thumbnail cells fit across the window.
+    fn strip_fits(&self) -> usize {
+        let usable = (self.area.x - 2.0 * f32::from(Spacing::MD)).max(STRIP_CELL);
+        ((usable + STRIP_GAP) / (STRIP_CELL + STRIP_GAP))
+            .floor()
+            .max(1.0) as usize
+    }
+
+    /// Asks the background executor for the thumbnail of every strip cell
+    /// on screen, once each: the strip is a window centred on the current
+    /// image, so a folder with a thousand images still asks for a screenful.
+    fn request_strip_thumbs(&mut self, cx: &mut Context<Self>) {
+        for index in nav::strip_window(self.index, self.list.len(), self.strip_fits()) {
+            let Some(path) = self.list.get(index).cloned() else {
+                continue;
+            };
+            if self.strip_thumbs.contains_key(&path) || !self.strip_waiting.insert(path.clone()) {
+                continue;
+            }
+            cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_executor()
+                    .spawn({
+                        let path = path.clone();
+                        // A 40 px cell needs at most the 128 px thumbnail.
+                        async move { thumbnail_for(&path, Bucket::Normal) }
+                    })
+                    .await;
+                if let Err(error) = this.update(cx, |this, cx| {
+                    this.strip_waiting.remove(&path);
+                    this.strip_thumbs.insert(path.clone(), found);
+                    cx.notify();
+                }) {
+                    log::debug!("the viewer closed before a thumbnail arrived: {error}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// The thumbnails of the images in the list, the current one outlined;
+    /// a click opens that image.
+    fn strip(&self, cx: &mut Context<Self>) -> Div {
+        let colors = bolt::colors(cx);
+        let window = nav::strip_window(self.index, self.list.len(), self.strip_fits());
+        div()
+            .flex_none()
+            .w_full()
+            .h(px(STRIP_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(STRIP_GAP))
+            .px(Spacing::MD)
+            .overflow_hidden()
+            .bg(colors.background)
+            .border_t_1()
+            .border_color(colors.line)
+            .children(window.filter_map(|index| {
+                let path = self.list.get(index)?;
+                let current = index == self.index;
+                let thumb = self.strip_thumbs.get(path).and_then(Clone::clone);
+                Some(
+                    div()
+                        .id(("viewer-strip-cell", index))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(STRIP_CELL))
+                        .h(px(STRIP_CELL))
+                        .overflow_hidden()
+                        .bg(colors.raised)
+                        .border_1()
+                        .border_color(if current { colors.info } else { colors.line })
+                        .hover(|style| style.border_color(colors.line_2))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.go_to(index, window, cx);
+                        }))
+                        .children(
+                            thumb.map(|thumb| img(thumb).size_full().object_fit(ObjectFit::Cover)),
+                        ),
+                )
+            }))
     }
 
     /// A centered message for loading, errors and refused images.
@@ -793,11 +1024,20 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = bolt::colors(cx);
         let viewport = window.viewport_size();
+        let strip_height = if self.list.len() > 1 {
+            STRIP_HEIGHT
+        } else {
+            0.0
+        };
         self.area = Pt::new(
             f32::from(viewport.width),
-            (f32::from(viewport.height) - BAR_HEIGHT - root_banner_height()).max(1.0),
+            (f32::from(viewport.height) - BAR_HEIGHT - strip_height - root_banner_height())
+                .max(1.0),
         );
         self.refresh_shown(window, cx);
+        if self.list.len() > 1 {
+            self.request_strip_thumbs(cx);
+        }
 
         let name = self.current_name();
         let content = match &self.shown {
@@ -856,7 +1096,8 @@ impl Render for Viewer {
                 self.info_panel(cx)
             } else {
                 None
-            });
+            })
+            .child(self.toolbar(cx));
 
         div()
             .key_context(VIEWER_CONTEXT)
@@ -896,8 +1137,18 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &FitToWindow, _, cx| this.zoom_fit(cx)))
             .on_action(cx.listener(|this, _: &ZoomActual, _, cx| this.zoom_actual(cx)))
-            .on_action(cx.listener(|this, _: &RotateRight, _, cx| this.rotate(true, cx)))
-            .on_action(cx.listener(|this, _: &RotateLeft, _, cx| this.rotate(false, cx)))
+            .on_action(cx.listener(|this, _: &RotateRight, _, cx| {
+                this.transform(Rotation::clockwise, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RotateLeft, _, cx| {
+                this.transform(Rotation::counter_clockwise, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FlipHorizontal, _, cx| {
+                this.transform(Rotation::flip_horizontal, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FlipVertical, _, cx| {
+                this.transform(Rotation::flip_vertical, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleInfo, _, cx| {
                 this.info_open = !this.info_open;
                 cx.notify();
@@ -906,5 +1157,6 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &OpenFolder, _, _| this.open_folder()))
             .child(self.top_bar(cx))
             .child(stage)
+            .children((self.list.len() > 1).then(|| self.strip(cx)))
     }
 }
